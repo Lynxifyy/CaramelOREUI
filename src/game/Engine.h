@@ -68,14 +68,17 @@ public:
     /// Human-readable resolution report for the diagnostics screen.
     std::string describe() const;
 
+    /// Addresses in the image that hold @p value as a pointer. Used to follow a
+    /// vtable to the tables that reference it.
+    std::vector<std::uintptr_t> findPointersTo(std::uintptr_t value, bool executable,
+                                               std::size_t limit) const;
+
     void detach();
 
 private:
     Engine() = default;
 
     std::optional<std::uintptr_t> findPointerTo(std::uintptr_t value, bool executable) const;
-    std::vector<std::uintptr_t> findPointersTo(std::uintptr_t value, bool executable,
-                                               std::size_t limit) const;
     std::optional<std::uintptr_t> findString(std::string_view text) const;
     std::vector<mem::MapEntry> regions(bool executable) const;
 

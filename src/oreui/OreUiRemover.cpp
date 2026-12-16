@@ -216,11 +216,30 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
             bases.push_back(region.start);
         }
     }
-    const auto score = [&targets, &inCode, &table](std::uintptr_t base) {
+    // An ARM64 vtable begins with offset-to-top (always 0) and a typeinfo
+    // pointer, then the virtual functions. Checking slot 0 for code is what made
+    // every one of these look wrong: the real shape is a zero, a pointer into
+    // read-only data, and a run of code pointers.
+    const auto inData = [&ranges](std::uintptr_t address) {
+        for (const auto& range : ranges) {
+            if (!range.executable && address >= range.start && address < range.start + range.size) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto score = [&targets, &inCode, &inData, &table](std::uintptr_t base) {
         std::size_t hits = 0;
         for (const auto& [address, name] : targets) {
-            std::uintptr_t slot = 0;
-            if (mem::read(base + (address - table.base), &slot, sizeof(slot)) && inCode(slot)) {
+            std::uintptr_t words[8]{};
+            if (!mem::read(base + (address - table.base), words, sizeof(words))) {
+                continue;
+            }
+            std::size_t code = 0;
+            for (const auto word : words) {
+                code += inCode(word) ? 1 : 0;
+            }
+            if (code >= 4 && inData(words[1])) {
                 ++hits;
             }
         }
@@ -266,7 +285,7 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
                        (region.end - region.start) >> 10, " KiB ", perms);
         }
         const auto first = targets.begin();
-        std::uintptr_t words[4]{};
+        std::uintptr_t words[8]{};
         const bool read = mem::read(first->first, words, sizeof(words));
         std::size_t code = 0;
         for (const auto word : words) {
@@ -276,29 +295,21 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
                    " readable=", read ? 1 : 0, " words=", strings::hex(words[0]), " ",
                    strings::hex(words[1]), " ", strings::hex(words[2]), " ",
                    strings::hex(words[3]), " inCode=", code);
-        // If the table is off by a constant, one of these lands on the vtable.
-        for (const std::intptr_t delta : {std::intptr_t(-0x10000), std::intptr_t(-0x8000),
-                                          std::intptr_t(-0x4000), std::intptr_t(-0x2000),
-                                          std::intptr_t(-0x1000), std::intptr_t(0x1000),
-                                          std::intptr_t(0x2000), std::intptr_t(0x4000),
-                                          std::intptr_t(0x8000), std::intptr_t(0x10000)}) {
-            std::uintptr_t candidate[4]{};
-            const auto address = static_cast<std::uintptr_t>(
-                static_cast<std::intptr_t>(first->first) + delta);
-            if (!mem::read(address, candidate, sizeof(candidate))) {
-                continue;
-            }
-            std::size_t hits = 0;
-            for (const auto word : candidate) {
-                hits += inCode(word) ? 1 : 0;
-            }
-            if (hits >= 2) {
-                log::infof(kTag, "  vtable found at delta ", delta, ": ", strings::hex(address),
-                           " (", hits, "/4 slots in code)");
-            }
-        }
         return std::nullopt;
     }
+
+    // A build that registers its entry points from a table only names the table
+    // in code, so the tables that hold these vtables count as targets too.
+    std::vector<std::pair<std::uintptr_t, std::string>> tables;
+    for (const auto& [address, name] : targets) {
+        for (const auto slot : engine.findPointersTo(address, false, 2)) {
+            tables.emplace_back(slot, name + " (table)");
+        }
+    }
+    for (auto& [address, name] : tables) {
+        targets.emplace(address, std::move(name));
+    }
+    log::infof(kTag, "entry-point tables: ", tables.size(), " pointers in data");
 
     const image::MappedReader reader;
     const auto ranked = rankByVtableFanout(reader, ranges, targets, 5);
