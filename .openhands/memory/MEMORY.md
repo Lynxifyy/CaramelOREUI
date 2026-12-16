@@ -154,3 +154,27 @@
 - **No `libminecraftpe.so` in the repo**: cannot verify a real `sendToServer` byte
   pattern or vtable index. Documented in `docs/PATTERN_PROVENANCE.md`; details in
   `2026-12-15.md`.
+
+## CaramelOREUI (Android OreUI replacement mod, 2026-12-16)
+
+- Repo `/workspace/project/CaramelOREUI`; the shipped artefact is `libcarameloreui.so`
+  (arm64-v8a, android-24) loaded by SweetLoader. Branch `android-so-and-multi-version`,
+  PR #1 (base `main`, which on origin is still only "Initial commit").
+- **Linking rules that the NDK enforces and a host build never shows**:
+  `ANDROID_STL=c++_shared` (the APK ships `libc++_shared.so`; a static libc++ is an ODR hazard
+  for `std::string`/`std::function` across the mod boundary), `-ljnigraphics` for
+  `AndroidBitmap_*`, and `-Wl,--unresolved-symbols=ignore-all` because `pl::*` lives in the
+  loader executable and binds at `dlopen`. `CMAKE_CXX_VISIBILITY_PRESET hidden` must be set
+  project-wide or the static libs leak `ImGui::*` and `caramel::ui::*` into the process.
+  Verify with `llvm-readelf --dyn-syms --wide` — exactly one export: `PLGetModRegistration`.
+- Offsets: `kVersions[]` holds 1.26.60.4 / 1.26.62.1 / 1.26.66.1 keyed by **ELF build id**;
+  `tools/gen_offsets.py` takes `--offsets` once per extracted archive. Unpinned builds use the
+  newest table for signatures/RTTI only — never `base + slot->offset`.
+- `1.26.70.3` archive has no `OreUI::*` class set, so it cannot be added.
+- The NDK zip is stored as a plain zip: `zipfile.extractall` writes symlinks as 8-byte text
+  files and every clang call fails with "Permission denied". Extract with a symlink-aware
+  script (35 links in r27c).
+- CI: `android-actions/setup-android@v3` is broken on ubuntu-latest (bundled sdkmanager,
+  "Failed to find package tools"); download `android-ndk-r27c-linux.zip` from dl.google.com
+  instead. In shell checks use `grep -F` — `"libc\+\+_shared.so"` silently never matches.
+- Gate: `cmake -B build -S . && ctest` → 95 cases. Preview: `./build/caramel_uipreview preview`.
