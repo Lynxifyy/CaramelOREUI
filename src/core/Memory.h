@@ -69,6 +69,10 @@ bool write(std::uintptr_t address, const void* data, std::size_t size);
 bool makeWritable(void* address, std::size_t size);
 bool makeExecutable(void* address, std::size_t size);
 void* allocateExecutable(std::size_t size);
+
+/// Executable memory within branch reach of @p target, or null. A single
+/// instruction can be replaced atomically; two cannot.
+void* allocateNear(std::uintptr_t target, std::size_t size);
 bool freeExecutable(void* address, std::size_t size);
 void flushInstructionCache(void* address, std::size_t size);
 

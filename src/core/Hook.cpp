@@ -164,6 +164,7 @@ namespace {
 constexpr std::size_t kPatchInstructions = 4;
 constexpr std::size_t kPatchBytes = kPatchInstructions * sizeof(std::uint32_t);
 constexpr std::size_t kTrampolineBytes = 64;
+constexpr std::size_t kStubBytes = 24;
 
 #if defined(__aarch64__)
 bool isPcRelative(std::uint32_t instruction) {
@@ -257,36 +258,56 @@ bool InlineHook::install(void* target, void* detour, void** original) {
         return false;
     }
 
-    // Patch the entry: ldr x17, #8 ; br x17 ; .quad detour
-    std::uint8_t patch[kPatchBytes]{};
-    auto* patchWords = reinterpret_cast<std::uint32_t*>(patch);
-    patchWords[0] = 0x58000071U;
-    patchWords[1] = 0xD61F0220U;
-    const auto detourAddress = reinterpret_cast<std::uintptr_t>(detour);
-    std::memcpy(patch + 8, &detourAddress, sizeof(detourAddress));
-
-    // A freeze makes the 16-byte write atomic in practice, but it is not always
-    // available: Android blocks SIGUSR1 in threads the runtime created, and then
-    // no thread ever acknowledges. Patching anyway is the lesser risk - the
-    // alternative is never hooking at all - so the literal is written first (no
-    // thread can jump into it yet) and the two entry instructions last.
-    ThreadFreeze freeze;
-    if (!freeze.frozen()) {
-        log::warnf(kTag, "patching without a thread freeze");
-        if (!mem::write(reinterpret_cast<std::uintptr_t>(target) + 8, patch + 8, 8)) {
-            mem::freeExecutable(trampoline, kTrampolineBytes);
-            refusal_ = "cannot patch entry literal";
-            return false;
-        }
-        __builtin___clear_cache(reinterpret_cast<char*>(target),
-                                reinterpret_cast<char*>(target) + kPatchBytes);
+    // Replace ONE instruction, not two. A 16-byte entry patch is two stores and
+    // a thread can execute the first while the second is still the old word - a
+    // branch into nowhere. That is what killed the 1.26.60 instance within
+    // seconds, three builds running, with the detour never entered once. A single
+    // aligned 4-byte store is atomic on arm64, so the entry is either the original
+    // instruction or a branch, never a mix.
+    //
+    //   entry:  b stub                 (4 bytes, atomic)
+    //   stub:   <original instr 0>
+    //           ldr x17, #8
+    //           br  x17
+    //           .quad entry + 4
+    auto* stub = static_cast<std::uint8_t*>(
+        mem::allocateNear(reinterpret_cast<std::uintptr_t>(target), kStubBytes));
+    if (stub == nullptr) {
+        mem::freeExecutable(trampoline, kTrampolineBytes);
+        refusal_ = "no executable memory within branch reach of the entry";
+        return false;
     }
-    if (!mem::write(reinterpret_cast<std::uintptr_t>(target), patch, sizeof(patch))) {
+    const auto entry = reinterpret_cast<std::uintptr_t>(target);
+    const auto stubAddress = reinterpret_cast<std::uintptr_t>(stub);
+    const auto displacement = static_cast<std::int64_t>(stubAddress) -
+                              static_cast<std::int64_t>(entry);
+    if (displacement % 4 != 0 || displacement < -(120LL << 20) || displacement > (120LL << 20)) {
+        mem::freeExecutable(stub, kStubBytes);
+        mem::freeExecutable(trampoline, kTrampolineBytes);
+        refusal_ = "stub is out of branch range";
+        return false;
+    }
+    std::memcpy(stub, prologue, sizeof(std::uint32_t));
+    auto* stubWords = reinterpret_cast<std::uint32_t*>(stub + sizeof(std::uint32_t));
+    stubWords[0] = 0x58000071U;
+    stubWords[1] = 0xD61F0220U;
+    const auto resume = entry + sizeof(std::uint32_t);
+    std::memcpy(stub + 12, &resume, sizeof(resume));
+
+    const auto branch = 0x14000000U |
+                        (static_cast<std::uint32_t>(displacement >> 2) & 0x03FFFFFFU);
+    if (!mem::write(entry, &branch, sizeof(branch))) {
+        mem::freeExecutable(stub, kStubBytes);
         mem::freeExecutable(trampoline, kTrampolineBytes);
         refusal_ = "cannot patch entry";
         return false;
     }
+    __builtin___clear_cache(reinterpret_cast<char*>(stub),
+                            reinterpret_cast<char*>(stub) + kStubBytes);
+    __builtin___clear_cache(reinterpret_cast<char*>(target),
+                            reinterpret_cast<char*>(target) + kPatchBytes);
 
+    stub_ = stub;
     target_ = target;
     trampoline_ = trampoline;
     trampolineSize_ = kTrampolineBytes;
@@ -302,20 +323,26 @@ void InlineHook::remove() {
         return;
     }
 #if defined(__aarch64__)
-    // The original prologue is still in the trampoline; copy it back.
-    std::uint8_t original[kPatchBytes]{};
-    std::memcpy(original, trampoline_, kPatchBytes);
-    ThreadFreeze freeze;
-    if (freeze.frozen()) {
-        mem::write(reinterpret_cast<std::uintptr_t>(target_), original, sizeof(original));
+    // Only one instruction was replaced, so restoring it is one atomic store and
+    // needs no freeze.
+    if (trampoline_ != nullptr) {
+        std::uint32_t original = 0;
+        std::memcpy(&original, trampoline_, sizeof(original));
+        mem::write(reinterpret_cast<std::uintptr_t>(target_), &original, sizeof(original));
+        __builtin___clear_cache(reinterpret_cast<char*>(target_),
+                                reinterpret_cast<char*>(target_) + kPatchBytes);
     }
 #endif
+    if (stub_ != nullptr) {
+        mem::freeExecutable(stub_, kStubBytes);
+    }
     if (trampoline_ != nullptr) {
         mem::freeExecutable(trampoline_, trampolineSize_);
     }
     target_ = nullptr;
     trampoline_ = nullptr;
     trampolineSize_ = 0;
+    stub_ = nullptr;
 }
 
 // ---------------------------------------------------------------------------

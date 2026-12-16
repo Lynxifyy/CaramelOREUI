@@ -389,6 +389,37 @@ void* allocateExecutable(std::size_t size) {
     return memory;
 }
 
+void* allocateNear(std::uintptr_t target, std::size_t size) {
+    // A branch patch reaches +-128 MiB, so the stub has to live in that window.
+    // MAP_FIXED_NOREPLACE is a request, not a demand: a taken address fails with
+    // EEXIST and the next candidate is tried.
+    const std::size_t page = pageSize();
+    const std::size_t rounded = (size + page - 1U) & ~(page - 1U);
+    constexpr std::uintptr_t kReach = 120U << 20;
+    constexpr std::uintptr_t kStep = 64U << 10;
+    for (std::uintptr_t delta = 0; delta < kReach; delta += kStep) {
+        for (int side = 0; side < 2; ++side) {
+            const std::uintptr_t raw = side == 0 ? target - delta : target + delta;
+            const std::uintptr_t candidate = raw & ~(page - 1U);
+            if (candidate == 0) {
+                continue;
+            }
+            void* memory = mmap(reinterpret_cast<void*>(candidate), rounded,
+                                PROT_READ | PROT_WRITE | PROT_EXEC,
+                                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (memory == MAP_FAILED) {
+                continue;
+            }
+            if (reinterpret_cast<std::uintptr_t>(memory) != candidate) {
+                munmap(memory, rounded);
+                continue;
+            }
+            return memory;
+        }
+    }
+    return nullptr;
+}
+
 bool freeExecutable(void* address, std::size_t size) {
     if (address == nullptr) return false;
     const std::size_t page = pageSize();

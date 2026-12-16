@@ -80,6 +80,9 @@ public:
 private:
     void* target_{nullptr};
     void* trampoline_{nullptr};
+    /// The in-range stub the entry branches to. Holds the replaced instruction,
+    /// so the original can be restored without consulting anything else.
+    void* stub_{nullptr};
     std::size_t trampolineSize_{0};
     std::string refusal_;
 };
