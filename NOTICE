@@ -1,0 +1,13 @@
+CaramelOREUI
+Copyright (c) 2026 Lynxifyy
+
+Third-party components
+----------------------
+Dear ImGui (https://github.com/ocornut/imgui) - MIT License.
+nlohmann/json (https://github.com/nlohmann/json) - MIT License.
+Inter typeface - SIL Open Font License 1.1.
+Poppins typeface - SIL Open Font License 1.1.
+
+Bedrock offset data under offsets/ is produced by Bedrock Offsets Extractor and
+published in Lynxifyy/Minecraft-bedrock-offsets-. Only addresses, sizes, class
+names and byte signatures are stored here; no game code or assets are included.

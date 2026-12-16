@@ -1,0 +1,12 @@
+build/
+build-*/
+.cxx/
+*.o
+*.so
+*.a
+*.log
+.DS_Store
+.idea/
+.vscode/
+compile_commands.json
+.cache/
