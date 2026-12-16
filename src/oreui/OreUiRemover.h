@@ -57,6 +57,10 @@ public:
     /// Logs (a few times) that an object the detour was handed is not a map.
     void noteRejectedObject(void* oreUi, std::size_t count);
 
+    /// Logs the first few detour calls, and counts them all.
+    std::size_t noteDetourCall(void* oreUi);
+    [[nodiscard]] std::size_t detourCalls() const { return detourCalls_.load(); }
+
     /// Starts the background heap watch once, independent of the render seam.
     void startHeapWatch();
 
@@ -86,6 +90,8 @@ private:
     RemovalReport report_{};
     void* appliedObject_{nullptr};
     std::atomic<std::size_t> rejected_{};
+    std::atomic<std::size_t> detourCalls_{};
+    std::atomic<std::size_t> emptyLogged_{};
 };
 
 }  // namespace caramel::oreui

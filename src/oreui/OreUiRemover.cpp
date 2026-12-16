@@ -90,6 +90,7 @@ void* oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void*
     }
     // The hook can come from a pattern, so the argument is not proven to be a
     // map: a misidentified function must not be dereferenced.
+    OreUiRemover::instance().noteDetourCall(oreUi);
     if (oreUi != nullptr &&
         mem::readable(reinterpret_cast<std::uintptr_t>(oreUi), sizeof(abi::OreUi))) {
         // libc++ keeps the element count at +8. Reading it is one load; walking
@@ -582,6 +583,20 @@ void OreUiRemover::setPolicy(const Policy& policy) {
     }
 }
 
+std::size_t OreUiRemover::noteDetourCall(void* oreUi) {
+    const std::size_t index = detourCalls_.fetch_add(1);
+    if (index < 12) {
+        const auto address = reinterpret_cast<std::uintptr_t>(oreUi);
+        std::uintptr_t words[4]{};
+        mem::read(address, words, sizeof(words));
+        log::infof(kTag, "detour call ", index, ": x0=", strings::hex(address), " readable=",
+                   mem::readable(address, sizeof(abi::OreUi)) ? "yes" : "no", " words ",
+                   strings::hex(words[0]), " ", strings::hex(words[1]), " ",
+                   strings::hex(words[2]), " ", strings::hex(words[3]));
+    }
+    return index;
+}
+
 void OreUiRemover::noteRejectedObject(void* oreUi, std::size_t count) {
     if (rejected_.fetch_add(1) >= 6) {
         return;
@@ -600,6 +615,10 @@ void OreUiRemover::onOreUiInitialised(void* oreUi) {
     const bool first = oreUi != appliedObject_;
     auto& map = *static_cast<abi::OreUi*>(oreUi);
     if (map.configs.empty()) {
+        if (emptyLogged_.fetch_add(1) < 3) {
+            log::infof(kTag, "config map at ", strings::hex(reinterpret_cast<std::uintptr_t>(oreUi)),
+                       " is empty; waiting for the next init");
+        }
         return;
     }
     if (first) {
@@ -641,9 +660,15 @@ void OreUiRemover::startHeapWatch() {
         // Two passes with a pause between them, so a screen opened early is not
         // missed. Read-only: every chunk is bounds-checked against the maps
         // snapshot taken when the watch started.
-        for (int round = 0; round < 6; ++round) {
+        for (int round = 0; round < 10; ++round) {
             OreUiRemover::instance().sampleHeap();
             std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        if (OreUiRemover::instance().detourCalls() == 0) {
+            log::warnf(kTag, "the hooked function has not run in 20 s: it is not the config builder");
+        } else {
+            log::infof(kTag, "config builder ran ", OreUiRemover::instance().detourCalls(),
+                       " times");
         }
     }).detach();
 }
