@@ -34,6 +34,25 @@ struct Module {
 };
 
 std::optional<Module> findModule(std::string_view basename);
+
+/// Same search through the dynamic loader instead of `/proc/self/maps`. The
+/// linker knows the load bias and the segment sizes even when the mapping has a
+/// name no path comparison can recognise (`/memfd:…`, an APK sub-path, a deleted
+/// cache file), which is exactly when the maps walk comes back empty.
+std::optional<Module> findModuleByPhdr(std::string_view basename);
+
+/// Whether a `/proc/self/maps` path names @p basename. Libraries are mapped
+/// under names that are not their file name: `/memfd:libminecraftpe.so`,
+/// `base.apk!/lib/arm64-v8a/libminecraftpe.so`, a deleted cache copy. Public so
+/// the matching rules can be tested without a device.
+bool modulePathMatches(std::string_view path, std::string_view basename);
+
+/// `/proc/self/cmdline` (the process name), empty when it cannot be read.
+std::string processName();
+
+/// `path perms` for every mapping whose path looks like a shared object, capped
+/// at @p limit. Only used to explain a failed search in the log.
+std::vector<std::string> sharedObjectPaths(std::size_t limit);
 std::optional<Module> mainExecutable();
 
 std::size_t pageSize();

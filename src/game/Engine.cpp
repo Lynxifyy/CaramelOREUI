@@ -64,9 +64,21 @@ std::vector<mem::MapEntry> Engine::regions(bool executable) const {
 
 bool Engine::attach() {
     detach();
-    const auto module = mem::findModule(kGameLibrary);
+    std::optional<mem::Module> module = mem::findModule(kGameLibrary);
     if (!module) {
-        log::warn(kTag, "libminecraftpe.so is not mapped");
+        // The maps name is not always the file name (`/memfd:…`, an APK
+        // sub-path, a deleted cache copy). The linker still knows the object.
+        module = mem::findModuleByPhdr(kGameLibrary);
+        if (module) {
+            log::infof(kTag, "found the game library through the linker as ", module->path);
+        }
+    }
+    if (!module) {
+        log::warnf(kTag, "libminecraftpe.so is not mapped (process ",
+                   mem::processName().empty() ? "unknown" : mem::processName(), ")");
+        for (const auto& line : mem::sharedObjectPaths(16)) {
+            log::warnf(kTag, "  mapped: ", line);
+        }
         return false;
     }
     module_ = *module;

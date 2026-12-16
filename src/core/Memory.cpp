@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <link.h>
 #include <sstream>
 
 #include "core/Log.h"
@@ -69,7 +70,12 @@ std::optional<MapEntry> parseMapsLine(std::string_view line) {
     MapEntry entry;
     std::uint64_t start = 0;
     std::uint64_t end = 0;
-    if (!parseHex(line.substr(0, dash), start) || !parseHex(line.substr(dash + 1, 8), end)) {
+    // The end address is not a fixed width: Linux and Android print 8, 12 or 16
+    // hex digits depending on the address space, so it runs to the next space.
+    const std::size_t dashEnd = line.find(' ', dash);
+    if (dashEnd == std::string_view::npos ||
+        !parseHex(line.substr(0, dash), start) ||
+        !parseHex(line.substr(dash + 1, dashEnd - dash - 1), end)) {
         return std::nullopt;
     }
     entry.start = static_cast<std::uintptr_t>(start);
@@ -134,6 +140,103 @@ std::vector<MapEntry> maps() {
     return entries;
 }
 
+bool modulePathMatches(std::string_view path, std::string_view basename) {
+    if (path.empty() || basename.empty()) {
+        return false;
+    }
+    const std::size_t slash = path.find_last_of('/');
+    if ((slash == std::string_view::npos ? path : path.substr(slash + 1)) == basename) {
+        return true;
+    }
+    if (path.size() < basename.size() ||
+        path.compare(path.size() - basename.size(), basename.size(), basename) != 0) {
+        return false;
+    }
+    // `notlibminecraftpe.so` ends with the name but is a different file, so the
+    // suffix has to start at a separator.
+    const char before = path[path.size() - basename.size() - 1];
+    return before == '/' || before == ':' || before == '!';
+}
+
+std::optional<Module> findModuleByPhdr(std::string_view basename) {
+    struct Search {
+        std::string_view name;
+        std::uintptr_t base{0};
+        std::uintptr_t end{0};
+        std::string path;
+        bool found{false};
+    } search{basename};
+    dl_iterate_phdr(
+        [](dl_phdr_info* info, std::size_t, void* data) {
+            auto* search = static_cast<Search*>(data);
+            if (info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') {
+                return 0;  // the executable itself
+            }
+            if (!modulePathMatches(info->dlpi_name, search->name)) {
+                return 0;
+            }
+            std::uintptr_t end = info->dlpi_addr;
+            for (int i = 0; i < info->dlpi_phnum; ++i) {
+                const auto& header = info->dlpi_phdr[i];
+                if (header.p_type != PT_LOAD) {
+                    continue;
+                }
+                const auto segmentEnd = static_cast<std::uintptr_t>(
+                    info->dlpi_addr + header.p_vaddr + header.p_memsz);
+                end = std::max(end, segmentEnd);
+            }
+            search->base = info->dlpi_addr;
+            search->end = end;
+            search->path = info->dlpi_name;
+            search->found = true;
+            return 1;
+        },
+        &search);
+    if (!search.found || search.end <= search.base) {
+        return std::nullopt;
+    }
+    Module module;
+    module.path = search.path;
+    module.basename = std::string(basename);
+    module.base = search.base;
+    module.end = search.end;
+    for (const auto& entry : maps()) {
+        if (entry.end <= search.base || entry.start >= search.end) {
+            continue;
+        }
+        module.regions.push_back(entry);
+    }
+    return module;
+}
+
+std::string processName() {
+    std::ifstream input("/proc/self/cmdline");
+    if (!input.is_open()) {
+        return {};
+    }
+    std::string name;
+    std::getline(input, name, '\0');
+    return name;
+}
+
+std::vector<std::string> sharedObjectPaths(std::size_t limit) {
+    std::vector<std::string> out;
+    for (const auto& entry : maps()) {
+        if (out.size() >= limit) {
+            break;
+        }
+        if (entry.path.find(".so") == std::string::npos) {
+            continue;
+        }
+        std::string line = entry.path + " ";
+        line += entry.readable ? "r" : "-";
+        line += entry.writable ? "w" : "-";
+        line += entry.executable ? "x" : "-";
+        out.push_back(std::move(line));
+    }
+    return out;
+}
+
 std::optional<Module> findModule(std::string_view basename) {
     const auto all = maps();
     std::optional<Module> module;
@@ -143,7 +246,7 @@ std::optional<Module> findModule(std::string_view basename) {
         const std::string_view name =
             slash == std::string::npos ? std::string_view(entry.path)
                                        : std::string_view(entry.path).substr(slash + 1);
-        if (name != basename) {
+        if (!modulePathMatches(entry.path, basename)) {
             continue;
         }
         if (!module) {

@@ -12,6 +12,7 @@
 
 #include "core/Config.h"
 #include "core/Log.h"
+#include "core/Memory.h"
 #include "game/Engine.h"
 #include "mod/LoaderApi.h"
 #include "oreui/OreUiRemover.h"
@@ -33,7 +34,7 @@ namespace caramel {
 namespace {
 
 constexpr std::string_view kTag = "mod";
-constexpr std::string_view kVersion = "1.2.1";
+constexpr std::string_view kVersion = "1.3.0";
 constexpr float kReferenceShortSide = 720.0F;
 /// How long the startup panel stays up. It is the only channel that survives a
 /// device where the log cannot be read, so it is drawn before the UI exists.
@@ -97,6 +98,10 @@ private:
     void showScreen(oreui::ScreenId screen);
     void applySettings();
     void drawBanner(ui::Canvas& canvas);
+    /// Attaching can happen before the client maps the game library, and a
+    /// failed attach must not be final: the removal is retried for a few seconds
+    /// once the library shows up.
+    void retryRemoval(float dt);
 
     static CaramelMod*& slot();
     static CaramelMod* instance() { return slot(); }
@@ -113,6 +118,8 @@ private:
     float bannerSeconds_{kBannerSeconds};
     std::array<int, 8> fingers_{};
     std::size_t fingerCount_{0};
+    float removalRetry_{0.0F};
+    int removalAttempts_{0};
 };
 
 CaramelMod*& CaramelMod::slot() {
@@ -262,6 +269,10 @@ void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
                          : 1.0F / 60.0F;
     lastFrameTime_ = now;
 
+    if (enabled_) {
+        retryRemoval(dt);
+    }
+
     const bool banner = bannerSeconds_ > 0.0F;
     if (!visible_ && !banner) {
         return;
@@ -351,6 +362,28 @@ bool CaramelMod::onTouch(const pl::input::TouchEvent& event) {
     }
     ui.pointer.down = down && !up;
     return true;
+}
+
+void CaramelMod::retryRemoval(float dt) {
+    constexpr int kMaxAttempts = 15;
+    constexpr float kIntervalSeconds = 1.0F;
+    auto& remover = oreui::OreUiRemover::instance();
+    if (remover.report().state != oreui::RemovalState::Degraded ||
+        removalAttempts_ >= kMaxAttempts) {
+        return;
+    }
+    removalRetry_ += dt;
+    if (removalRetry_ < kIntervalSeconds) {
+        return;
+    }
+    removalRetry_ = 0.0F;
+    ++removalAttempts_;
+    if (!mem::findModule("libminecraftpe.so").has_value()) {
+        return;
+    }
+    log::infof(kTag, "game library mapped on attempt ", removalAttempts_,
+               "; installing OreUI removal");
+    remover.install(policyFrom(settings_));
 }
 
 void CaramelMod::drawBanner(ui::Canvas& canvas) {

@@ -42,6 +42,17 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
    `pl::render::RegisterRenderCallback`, fed by a backend-agnostic `Canvas`
    interface. Touch and key events are consumed while the overlay is up.
 
+### When it says "game library not attached"
+
+`mem::parseMapsLine` read the end address as a fixed eight hex digits, which is
+the width a 32-bit process prints. Android prints twelve, so every line was
+rejected, `maps()` came back empty and no module was ever found. Fixed in 1.3.0;
+`tests/test_memory.cpp` now parses real lines at every width.
+
+The search itself is also wider: a library is matched by path suffix, so
+`/memfd:libminecraftpe.so` and `base.apk!/lib/arm64-v8a/libminecraftpe.so` both
+count, and `findModuleByPhdr` asks the linker when the maps walk comes back empty.
+
 ### Where the log is
 
 `caramel.log` sits in the mod's data directory under `/data/data/…`, which needs
