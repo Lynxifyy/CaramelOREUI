@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/Image.h"
@@ -38,6 +39,22 @@ struct Discovery {
 /// it follows the screen-name literals the function registers. Mangled names,
 /// prologues and offsets all change between releases; those strings do not.
 Discovery discoverOreUiInit(const image::Reader& reader, const std::vector<image::Range>& ranges);
+
+/// A function that references several known OreUI vtables. The registration
+/// path touches the entry-point classes; a build that renamed every string still
+/// keeps those vtables, and the pinned table gives their addresses.
+struct VtableHit {
+    std::uintptr_t start{};
+    std::size_t matches{};  ///< distinct known vtables referenced
+    std::string sample;     ///< their names, for the log
+};
+
+/// Ranks functions by how many of @p targets they reference. @p targets maps a
+/// vtable address to the class name the pinned table gives it.
+std::vector<VtableHit> rankByVtableFanout(const image::Reader& reader,
+                                          const std::vector<image::Range>& ranges,
+                                          const std::unordered_map<std::uintptr_t, std::string>& targets,
+                                          std::size_t limit);
 
 /// Distinct literals that contain @p needle, compared without case. Used only to
 /// explain a failed discovery in the log.

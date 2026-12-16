@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "harness.h"
@@ -130,4 +131,34 @@ TEST(OreUiLocatorReportsWhyItFoundNothing) {
     CHECK_EQ(discovery.strings, 0u);
     CHECK(discovery.hits.empty());
     CHECK(!discovery.reason.empty());
+}
+
+TEST(OreUiLocatorFindsTheBuilderByTheVtablesItRegisters) {
+    Image image;
+    // Three entry-point vtables live in the data range; a builder that registers
+    // them names each one, and a helper that registers one is not the builder.
+    const std::uintptr_t play = kData + 0x100;
+    const std::uintptr_t settings = kData + 0x140;
+    const std::uintptr_t menu = kData + 0x180;
+    const std::uintptr_t builder = kCode;
+    image.prologue(builder);
+    image.reference(builder + 8, play);
+    image.reference(builder + 16, settings);
+    image.reference(builder + 24, menu);
+    image.word(builder + 32, 0xD65F03C0u);
+
+    const std::uintptr_t helper = kCode + 0x100;
+    image.prologue(helper);
+    image.reference(helper + 8, play);
+    image.word(helper + 16, 0xD65F03C0u);
+
+    const std::unordered_map<std::uintptr_t, std::string> targets{{play, "PlayScreen"},
+                                                                  {settings, "Settings"},
+                                                                  {menu, "MainMenuScreen"}};
+    const caramel::image::BufferReader reader = readerFor(image);
+    const auto ranked = caramel::oreui::rankByVtableFanout(reader, ranges(), targets, 4);
+    CHECK(!ranked.empty());
+    CHECK_EQ(ranked.front().start, builder);
+    CHECK_EQ(ranked.front().matches, 3u);
+    CHECK(ranked.front().sample.find("PlayScreen") != std::string::npos);
 }

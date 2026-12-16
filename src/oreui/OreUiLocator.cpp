@@ -303,6 +303,56 @@ std::unordered_map<std::uintptr_t, std::string> collectLiterals(
 
 }  // namespace
 
+std::vector<VtableHit> rankByVtableFanout(
+    const image::Reader& reader, const std::vector<image::Range>& ranges,
+    const std::unordered_map<std::uintptr_t, std::string>& targets, std::size_t limit) {
+    if (targets.empty()) {
+        return {};
+    }
+    const auto references = scanReferences(reader, ranges, targets);
+    if (references.empty()) {
+        return {};
+    }
+    const auto starts = functionStarts(reader, ranges);
+
+    struct Bucket {
+        std::unordered_set<std::uintptr_t> targets;
+        std::vector<std::string> samples;
+    };
+    std::unordered_map<std::uintptr_t, Bucket> buckets;
+    for (const auto& [pc, target] : references) {
+        const auto it = std::upper_bound(starts.begin(), starts.end(), pc);
+        if (it == starts.begin()) {
+            continue;
+        }
+        auto& bucket = buckets[*(it - 1)];
+        if (bucket.targets.insert(target).second && bucket.samples.size() < 8) {
+            bucket.samples.push_back(targets.at(target));
+        }
+    }
+
+    std::vector<VtableHit> ranked;
+    ranked.reserve(buckets.size());
+    for (auto& [start, bucket] : buckets) {
+        VtableHit hit;
+        hit.start = start;
+        hit.matches = bucket.targets.size();
+        for (const auto& name : bucket.samples) {
+            if (!hit.sample.empty()) {
+                hit.sample += ", ";
+            }
+            hit.sample += name;
+        }
+        ranked.push_back(std::move(hit));
+    }
+    std::sort(ranked.begin(), ranked.end(),
+              [](const VtableHit& a, const VtableHit& b) { return a.matches > b.matches; });
+    if (ranked.size() > limit) {
+        ranked.resize(limit);
+    }
+    return ranked;
+}
+
 std::vector<std::string> findStringsContaining(const image::Reader& reader,
                                                const std::vector<image::Range>& ranges,
                                                std::string_view needle, std::size_t limit) {

@@ -42,6 +42,15 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
    `pl::render::RegisterRenderCallback`, fed by a backend-agnostic `Canvas`
    interface. Touch and key events are consumed while the overlay is up.
 
+### How the builder is found on a pinned build
+
+The offsets table lists every `OreUI::EntryPoints::*` class with its vtable. The
+function that registers those entry points has to name each vtable, so the mod
+ranks every function by how many of them it references and hooks the top one if
+it touches at least six. Before any of that the table is checked against the
+running library: every vtable slot must point into the module's own code. A
+build id match plus that check is the only combination allowed to patch.
+
 ### When the scan finds no OreUI screen names
 
 1.26.60 has no `OreUI::EntryPoints::` literals, so the discovery pass has nothing

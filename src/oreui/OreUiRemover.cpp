@@ -8,12 +8,16 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
 
 #include "core/Image.h"
 #include "core/Log.h"
 #include "core/Memory.h"
 #include "core/Strings.h"
 #include "game/Engine.h"
+#include "game/Offsets.h"
 #include "oreui/OreUiConfigModel.h"
 #include "oreui/OreUiLocator.h"
 
@@ -57,7 +61,9 @@ constexpr std::array<InitPattern, 6> kInitPatterns{{
 /// treated as the one that builds the map. A lookup helper names one at most.
 constexpr std::size_t kMinDiscoveredKeys = 3;
 
-using InitFunction = void (*)(void*, void*, void*, void*, void*, void*);
+// Returning x0 rather than discarding it keeps a caller that reads a result
+// working, whatever the target's real signature turns out to be.
+using InitFunction = void* (*)(void*, void*, void*, void*, void*, void*);
 
 void* g_original = nullptr;
 
@@ -73,16 +79,18 @@ RequestLog& requestLog() {
     return log;
 }
 
-void oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void* a6) {
+void* oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void* a6) {
     auto original = reinterpret_cast<InitFunction>(g_original);
+    void* result = nullptr;
     if (original != nullptr) {
-        original(oreUi, a2, a3, a4, a5, a6);
+        result = original(oreUi, a2, a3, a4, a5, a6);
     }
     // The hook can come from a pattern, so the argument is not proven to be a
     // map: a misidentified function must not be dereferenced.
     if (oreUi != nullptr && mem::readable(reinterpret_cast<std::uintptr_t>(oreUi), 4 * sizeof(void*))) {
         OreUiRemover::instance().onOreUiInitialised(oreUi);
     }
+    return result;
 }
 
 /// A misidentified object must never be iterated. These are cheap sanity checks
@@ -153,6 +161,79 @@ OreUiRemover& OreUiRemover::instance() {
     return remover;
 }
 
+namespace {
+
+/// The pinned table lists every `OreUI::EntryPoints::*` class for a build. The
+/// function that registers them references several of those vtables, so ranking
+/// by how many it touches finds the builder without reading a single string.
+std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
+    static constexpr std::string_view kEntryPointPrefix = "OreUI::EntryPoints::";
+    const auto& table = engine.build();
+    if (!table.pinned) {
+        log::infof(kTag, "no pinned table for build ", table.buildId, "; vtable search skipped");
+        return std::nullopt;
+    }
+
+    std::unordered_map<std::uintptr_t, std::string> targets;
+    for (const auto* version : game::offsets::allVersions()) {
+        if (std::string_view(version->buildId) != table.buildId) {
+            continue;
+        }
+        for (std::size_t index = 0; index < version->classCount; ++index) {
+            const auto& record = version->classes[index];
+            const std::string_view name = record.name;
+            if (name.substr(0, kEntryPointPrefix.size()) != kEntryPointPrefix ||
+                record.vtable == 0) {
+                continue;
+            }
+            targets.emplace(table.base + record.vtable, std::string(name));
+        }
+        break;
+    }
+    if (targets.size() < 8) {
+        log::warnf(kTag, "pinned table lists only ", targets.size(), " entry points");
+        return std::nullopt;
+    }
+
+    // Prove the table matches the loaded library before trusting an address in
+    // it: every vtable slot must point into the module's own code.
+    const auto ranges = engine.imageRanges();
+    const auto inCode = [&ranges](std::uintptr_t address) {
+        for (const auto& range : ranges) {
+            if (range.executable && address >= range.start && address < range.start + range.size) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::size_t verified = 0;
+    for (const auto& [address, name] : targets) {
+        std::uintptr_t slot = 0;
+        if (mem::read(address, &slot, sizeof(slot)) && inCode(slot)) {
+            ++verified;
+        }
+    }
+    log::infof(kTag, "pinned table verified: ", verified, "/", targets.size(), " entry points");
+    if (verified * 4 < targets.size() * 3) {
+        log::warnf(kTag, "pinned table does not match this library; not hooking");
+        return std::nullopt;
+    }
+
+    const image::MappedReader reader;
+    const auto ranked = rankByVtableFanout(reader, ranges, targets, 5);
+    for (const auto& hit : ranked) {
+        log::infof(kTag, "vtable fanout ", strings::hex(hit.start), ": ", hit.matches,
+                   " entry points - ", hit.sample);
+    }
+    if (ranked.empty() || ranked.front().matches < 6) {
+        log::warnf(kTag, "no function registers the entry points");
+        return std::nullopt;
+    }
+    return ranked.front();
+}
+
+}  // namespace
+
 bool OreUiRemover::install(const Policy& policy) {
     policy_ = policy;
     report_ = {};
@@ -197,6 +278,26 @@ bool OreUiRemover::install(const Policy& policy) {
     }
 
     std::string lastRefusal;
+
+    // Pinned builds know where the entry-point vtables are, and a builder that
+    // registers them has to name each one. That is a stronger signal than any
+    // string and it cannot go stale the way a byte pattern does.
+    if (const auto candidate = locateByKnownVtables(engine); candidate.has_value()) {
+        void* detour = reinterpret_cast<void*>(&oreUiInitDetour);
+        if (hook_.install(reinterpret_cast<void*>(candidate->start), detour, &original_)) {
+            g_original = original_;
+            report_.state = RemovalState::Active;
+            report_.mechanism = "entry-point-vtables";
+            report_.reason = "OreUI builder found by the entry-point vtables it registers";
+            log::infof(kTag, "OreUI builder hook installed at ", strings::hex(candidate->start),
+                       " (", candidate->matches, " entry points: ", candidate->sample, ")");
+            return true;
+        }
+        lastRefusal = hook_.refusal();
+        log::warnf(kTag, "vtable candidate ", strings::hex(candidate->start), " refused: ",
+                   lastRefusal);
+    }
+
     for (const auto& hit : discovery.hits) {
         if (hit.keys < kMinDiscoveredKeys) {
             break;
