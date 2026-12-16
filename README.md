@@ -49,6 +49,13 @@ to follow and the log lists `fanout` candidates instead: the functions that name
 the most distinct short literals, with samples. The screen-map builder is always
 first there — it is the only function that names dozens of screens.
 
+### Why a pattern match is never hooked
+
+A byte pattern from another build says "this might be the function". Patching a
+guess is how 1.26.60 crashed on launch: the pattern matched, the detour ran, and
+the game died seconds later. Patterns are now reported as candidates only. The
+only thing installed is a function that names the screens it registers.
+
 ### When the hook says "could not stop other threads"
 
 Android blocks `SIGUSR1` in threads the runtime created, so the freeze never

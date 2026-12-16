@@ -332,9 +332,15 @@ ThreadFreeze::ThreadFreeze() {
     action.sa_handler = &freezeHandler;
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_RESTART;
-    if (sigaction(SIGUSR1, &action, nullptr) != 0) {
+    struct sigaction previous {};
+    if (sigaction(SIGUSR1, &action, &previous) != 0) {
         log::warnf(kTag, "sigaction failed: ", std::strerror(errno));
         return;
+    }
+    if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN) {
+        // Something else already owned this signal; give it back when done.
+        previous_ = reinterpret_cast<void*>(previous.sa_handler);
+        replaced_ = true;
     }
 
     g_freezeAcknowledged.store(0, std::memory_order_release);
@@ -342,7 +348,10 @@ ThreadFreeze::ThreadFreeze() {
     g_freezeExpected.store(static_cast<std::uint32_t>(threads.size()),
                            std::memory_order_release);
 
-    const pid_t self = static_cast<pid_t>(syscall(SYS_gettid));
+    // tgkill takes the thread group id, which is the pid. Using the calling
+    // thread's tid here made every tgkill fail with ESRCH when the mod loaded
+    // off the main thread.
+    const pid_t self = getpid();
     int failures = 0;
     int lastError = 0;
     for (pid_t tid : threads) {
@@ -377,6 +386,16 @@ ThreadFreeze::ThreadFreeze() {
 
 ThreadFreeze::~ThreadFreeze() {
     g_freezeRelease.store(true, std::memory_order_release);
+    struct sigaction restore {};
+    if (replaced_) {
+        restore.sa_handler = reinterpret_cast<void (*)(int)>(previous_);
+        sigemptyset(&restore.sa_mask);
+        sigaction(SIGUSR1, &restore, nullptr);
+        return;
+    }
+    restore.sa_handler = SIG_DFL;
+    sigemptyset(&restore.sa_mask);
+    sigaction(SIGUSR1, &restore, nullptr);
 }
 
 }  // namespace caramel::hook

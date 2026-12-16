@@ -74,6 +74,25 @@ bool addImmediate(std::uint32_t word, unsigned sourceRegister, std::uintptr_t pa
     return true;
 }
 
+/// A screen name is words: letters, digits, spaces and the separators a key
+/// uses. Anything else is binary that happens to be printable.
+bool looksLikeName(std::string_view text) {
+    std::size_t letters = 0;
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        const bool alnum = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+                           (byte >= '0' && byte <= '9');
+        if (alnum) {
+            ++letters;
+            continue;
+        }
+        if (byte != ' ' && byte != '_' && byte != '-' && byte != '.' && byte != ':') {
+            return false;
+        }
+    }
+    return letters >= 3;
+}
+
 bool isPrintable(const std::string& text) {
     for (const char c : text) {
         const auto byte = static_cast<unsigned char>(c);
@@ -241,7 +260,7 @@ std::unordered_map<std::uintptr_t, std::string> collectLiterals(
     std::unordered_map<std::uintptr_t, std::string> literals;
     std::vector<std::uint8_t> buffer(kChunk + 64);
     for (const auto& range : ranges) {
-        if (range.executable) {
+        if (range.executable || range.writable) {
             continue;
         }
         std::size_t cursor = 0;
@@ -265,9 +284,10 @@ std::unordered_map<std::uintptr_t, std::string> collectLiterals(
                 const bool terminated = run < length && buffer[run] == 0;
                 if (terminated && size >= 4 && size <= 64 && buffer[index] != '/' &&
                     literals.size() < limit) {
-                    std::string text(reinterpret_cast<const char*>(buffer.data() + index), size);
-                    if (text.find('%') == std::string::npos) {
-                        literals.emplace(range.start + cursor + index, std::move(text));
+                    const std::string_view view(reinterpret_cast<const char*>(buffer.data() + index),
+                                                size);
+                    if (looksLikeName(view)) {
+                        literals.emplace(range.start + cursor + index, std::string(view));
                     }
                 }
                 index = run + 1;
@@ -283,6 +303,63 @@ std::unordered_map<std::uintptr_t, std::string> collectLiterals(
 
 }  // namespace
 
+std::vector<std::string> findStringsContaining(const image::Reader& reader,
+                                               const std::vector<image::Range>& ranges,
+                                               std::string_view needle, std::size_t limit) {
+    std::vector<std::string> found;
+    std::unordered_set<std::string> seen;
+    std::vector<std::uint8_t> buffer(kChunk + 128);
+    const auto lower = [](char c) {
+        return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    };
+    for (const auto& range : ranges) {
+        if (range.executable || range.writable || found.size() >= limit) {
+            continue;
+        }
+        std::size_t cursor = 0;
+        while (cursor < range.size && found.size() < limit) {
+            const std::size_t length = std::min(buffer.size(), range.size - cursor);
+            if (!reader.read(range.start + cursor, buffer.data(), length)) {
+                break;
+            }
+            for (std::size_t index = 0; index + needle.size() < length; ++index) {
+                bool hit = true;
+                for (std::size_t i = 0; i < needle.size(); ++i) {
+                    if (lower(static_cast<char>(buffer[index + i])) != lower(needle[i])) {
+                        hit = false;
+                        break;
+                    }
+                }
+                if (!hit) {
+                    continue;
+                }
+                // Widen to the enclosing printable run.
+                std::size_t begin = index;
+                while (begin > 0 && buffer[begin - 1] >= 0x20 && buffer[begin - 1] <= 0x7E) {
+                    --begin;
+                }
+                std::size_t end = index + needle.size();
+                while (end < length && buffer[end] >= 0x20 && buffer[end] <= 0x7E) {
+                    ++end;
+                }
+                if (end - begin < 4 || end - begin > 64) {
+                    continue;
+                }
+                std::string text(reinterpret_cast<const char*>(buffer.data() + begin),
+                                 end - begin);
+                if (seen.insert(text).second && found.size() < limit) {
+                    found.push_back(std::move(text));
+                }
+            }
+            if (length < buffer.size()) {
+                break;
+            }
+            cursor += length - 128;
+        }
+    }
+    return found;
+}
+
 std::vector<FunctionHit> rankByStringFanout(const image::Reader& reader,
                                             const std::vector<image::Range>& ranges,
                                             std::size_t limit) {
@@ -297,7 +374,7 @@ std::vector<FunctionHit> rankByStringFanout(const image::Reader& reader,
     const auto starts = functionStarts(reader, ranges);
 
     struct Bucket {
-        std::unordered_set<std::uintptr_t> literals;
+        std::unordered_set<std::string> literals;
         std::vector<std::string> samples;
     };
     std::unordered_map<std::uintptr_t, Bucket> buckets;
@@ -307,12 +384,13 @@ std::vector<FunctionHit> rankByStringFanout(const image::Reader& reader,
             continue;
         }
         const std::uintptr_t start = *(it - 1);
+        const auto found = literals.find(target);
+        if (found == literals.end()) {
+            continue;
+        }
         auto& bucket = buckets[start];
-        if (bucket.literals.insert(target).second && bucket.samples.size() < 6) {
-            const auto found = literals.find(target);
-            if (found != literals.end()) {
-                bucket.samples.push_back(found->second);
-            }
+        if (bucket.literals.insert(found->second).second && bucket.samples.size() < 8) {
+            bucket.samples.push_back(found->second);
         }
     }
 
@@ -380,6 +458,7 @@ Discovery discoverOreUiInit(const image::Reader& reader, const std::vector<image
     }
     if (keys.empty()) {
         discovery.reason = "no OreUI screen names in the image";
+        discovery.mentions = findStringsContaining(reader, ranges, "oreui", 12);
         discovery.fanout = rankByStringFanout(reader, ranges, 5);
         return discovery;
     }

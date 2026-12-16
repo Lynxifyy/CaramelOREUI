@@ -184,6 +184,9 @@ bool OreUiRemover::install(const Policy& policy) {
     log::infof(kTag, "scan (", scanMs, " ms): ", discovery.strings, " OreUI screen names, ",
                discovery.references, " code references, ", discovery.functions, " functions",
                discovery.reason.empty() ? std::string() : " (" + discovery.reason + ")");
+    for (const auto& text : discovery.mentions) {
+        log::infof(kTag, "mentions oreui: ", text);
+    }
     for (const auto& hit : discovery.fanout) {
         log::infof(kTag, "fanout ", strings::hex(hit.start), ": ", hit.keys,
                    " literals - ", hit.sample);
@@ -214,24 +217,17 @@ bool OreUiRemover::install(const Policy& policy) {
                    lastRefusal);
     }
 
+    // A pattern from another build is a guess about which function this is, and
+    // guessing wrong patches code the game is running: 1.26.60 crashed on launch
+    // exactly this way. A hit is reported as a candidate and never installed.
     for (std::size_t index = 0; index < std::size(kInitPatterns); ++index) {
         const auto& pattern = kInitPatterns[index];
         const auto address = engine.resolveSignature(pattern.signature);
         if (!address) {
             continue;
         }
-        void* detour = reinterpret_cast<void*>(&oreUiInitDetour);
-        if (hook_.install(reinterpret_cast<void*>(*address), detour, &original_)) {
-            g_original = original_;
-            report_.state = RemovalState::Active;
-            report_.signature = pattern.signature;
-            report_.reason = "OreUI switch map hook installed";
-            log::infof(kTag, "OreUI init hook installed (", pattern.argumentCount, " args)");
-            return true;
-        }
-        lastRefusal = hook_.refusal();
         log::warnf(kTag, "pattern ", index, " matched at ", strings::hex(*address),
-                   " but hook refused: ", lastRefusal);
+                   " (", pattern.argumentCount, " args) - not hooked, unproven");
     }
 
     report_.state = RemovalState::Degraded;

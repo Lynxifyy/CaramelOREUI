@@ -11,6 +11,9 @@ struct Range {
     std::uintptr_t start{};
     std::size_t size{};
     bool executable{false};
+    /// Writable data is where the program stores runtime state, not literals;
+    /// scanning it for strings produces binary noise that looks printable.
+    bool writable{false};
 };
 
 /// Random access to an image by address. The game is read through this so the

@@ -29,12 +29,21 @@ struct Discovery {
     /// short literals. The screen-map builder tops this list in every build, so
     /// a release that renames its keys can still be identified from the log.
     std::vector<FunctionHit> fanout;
+    /// Literals that mention OreUI in any capitalisation. A build that renamed
+    /// its keys still says "oreui" somewhere, and that names the new scheme.
+    std::vector<std::string> mentions;
 };
 
 /// Finds the OreUI screen-map builder without a byte pattern from any one build:
 /// it follows the screen-name literals the function registers. Mangled names,
 /// prologues and offsets all change between releases; those strings do not.
 Discovery discoverOreUiInit(const image::Reader& reader, const std::vector<image::Range>& ranges);
+
+/// Distinct literals that contain @p needle, compared without case. Used only to
+/// explain a failed discovery in the log.
+std::vector<std::string> findStringsContaining(const image::Reader& reader,
+                                               const std::vector<image::Range>& ranges,
+                                               std::string_view needle, std::size_t limit);
 
 /// Ranks functions by how many distinct short literals they reference. Used only
 /// to explain a failed discovery in the log.

@@ -101,6 +101,10 @@ public:
 private:
     bool frozen_{false};
     std::size_t stopped_{0};
+    /// The handler that was installed before this freeze. Leaving ours in place
+    /// would make any later SIGUSR1 - a profiler, the runtime - spin forever.
+    void* previous_{nullptr};
+    bool replaced_{false};
 };
 
 /// The detour type used by the OreUI suppression: `bool (*)()` predicates are
