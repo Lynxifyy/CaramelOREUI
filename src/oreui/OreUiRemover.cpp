@@ -1,8 +1,12 @@
 #include "oreui/OreUiRemover.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
+
+#include <algorithm>
+#include <cstring>
 
 #include "core/Log.h"
 #include "core/Strings.h"
@@ -49,6 +53,18 @@ using InitFunction = void (*)(void*, void*, void*, void*, void*, void*);
 
 void* g_original = nullptr;
 
+/// Fixed-capacity log of "which screen asked OreUI for a decision". Written from
+/// whichever thread the engine queries the gate on, read once per frame.
+struct RequestLog {
+    std::array<std::array<char, 48>, 512> keys{};
+    std::size_t count{0};
+    std::atomic<std::int64_t> last{-1};
+};
+RequestLog& requestLog() {
+    static RequestLog log;
+    return log;
+}
+
 void oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void* a6) {
     auto original = reinterpret_cast<InitFunction>(g_original);
     if (original != nullptr) {
@@ -87,6 +103,23 @@ bool looksLikeSwitchMap(abi::OreUi& oreUi, std::size_t* entries) {
 }
 
 }  // namespace
+
+void OreUiRemover::noteRequest(std::size_t index) {
+    auto& requests = requestLog();
+    if (index < requests.keys.size()) {
+        requests.last.store(static_cast<std::int64_t>(index), std::memory_order_relaxed);
+    }
+}
+
+ScreenId OreUiRemover::takeRequestedScreen() {
+    auto& requests = requestLog();
+    const std::int64_t index = requests.last.exchange(-1, std::memory_order_relaxed);
+    if (index < 0 || static_cast<std::size_t>(index) >= requests.keys.size()) {
+        return ScreenId::None;
+    }
+    return ScreenGate::classify(
+        std::string_view(requests.keys[static_cast<std::size_t>(index)].data()));
+}
 
 OreUiRemover& OreUiRemover::instance() {
     static OreUiRemover remover;
@@ -190,15 +223,30 @@ RemovalReport OreUiRemover::applyToConfigs(void* oreUiPtr, const Policy& policy,
         report.reason = "switch map failed validation";
         return report;
     }
+    auto& requests = requestLog();
     std::size_t removed = 0;
     for (auto& entry : oreUi.configs) {
         if (ScreenGate::keepConfigEntry(entry.first, policy)) {
             continue;
         }
-        // The capture is one byte, so libc++ keeps it in the inline buffer and
-        // the assignment cannot allocate.
-        entry.second.gateA = [] { return false; };
-        entry.second.gateB = [] { return false; };
+        std::size_t index = 0;
+        if (requests.count < requests.keys.size()) {
+            index = requests.count++;
+            const std::size_t length =
+                std::min(entry.first.size(), requests.keys[index].size() - 1);
+            std::memcpy(requests.keys[index].data(), entry.first.data(), length);
+            requests.keys[index][length] = '\0';
+        }
+        // The capture is one small integer, so libc++ keeps it in the inline
+        // buffer and the assignment cannot allocate.
+        entry.second.gateA = [index] {
+            noteRequest(index);
+            return false;
+        };
+        entry.second.gateB = [index] {
+            noteRequest(index);
+            return false;
+        };
         ++removed;
     }
     report.applied = true;

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "core/Hook.h"
+#include "hook/Detour.h"
 #include "oreui/ScreenGate.h"
 
 namespace caramel::oreui {
@@ -49,6 +49,14 @@ public:
     /// Called from the detour once the engine has built its switch map.
     void onOreUiInitialised(void* oreUi);
 
+    /// The screen the engine most recently asked OreUI to show, or `None`.
+    ///
+    /// Every replaced gate returns false *and* records which screen asked, so
+    /// the answer to "should OreUI show this?" doubles as "the game wants to
+    /// show this screen now" — the only signal CaramelUI needs to appear at the
+    /// right moment, without hooking the screen stack.
+    [[nodiscard]] static ScreenId takeRequestedScreen();
+
     /// Rewrites every gate in @p oreUi. Public so it can be exercised by tests
     /// against a locally constructed map.
     static RemovalReport applyToConfigs(void* oreUi, const Policy& policy,
@@ -57,8 +65,12 @@ public:
 private:
     OreUiRemover() = default;
 
+    /// Called from a replaced gate. Allocation-free: the index is small enough
+    /// to live inside libc++'s inline buffer for std::function.
+    static void noteRequest(std::size_t index);
+
     void* original_{nullptr};
-    hook::InlineHook hook_;
+    hook::Detour hook_;
     Policy policy_{};
     RemovalReport report_{};
     void* appliedObject_{nullptr};

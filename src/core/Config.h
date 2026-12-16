@@ -18,6 +18,9 @@ struct Settings {
     bool glass = true;            ///< translucent surfaces instead of opaque
     bool showDiagnostics = false; ///< boot into the diagnostics screen
     bool boostFps = true;         ///< enable the frame-budget governor
+    bool removeGameplayOverlays = false; ///< also hide chat / death / safe-zone
+    bool showFps = false;         ///< small frame counter in the corner
+    std::string lastWorldId;      ///< last world opened, for the Home card
     float uiScale = 1.0f;         ///< 0.75 .. 1.5
     int targetFps = 0;            ///< 0 = device refresh, otherwise 30..240
     std::string accent = "blue";  ///< blue | caramel | green | red | violet

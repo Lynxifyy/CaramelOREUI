@@ -1,0 +1,135 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Host: unit tests + the SVG UI preview. Fast, no NDK, catches logic and
+  # layout regressions on every push.
+  # ---------------------------------------------------------------------------
+  host:
+    name: host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -B build -S .
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCARAMEL_BUILD_TESTS=ON
+          -DCARAMEL_BUILD_PREVIEW=ON
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Render UI previews
+        run: ./build/caramel_uipreview preview
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caramel-ui-preview
+          path: preview/*.svg
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Android: the shipped artefact. arm64-v8a only, matching every device that
+  # runs a 64-bit Minecraft Bedrock build.
+  # ---------------------------------------------------------------------------
+  android:
+    name: libcarameloreui.so (arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install NDK and CMake
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Fetch sweetloader headers
+        run: git clone --depth 1 https://github.com/ChimeraAnt-DEV/SweetLoader.git sweetloader
+
+      - name: Configure
+        run: >
+          cmake -B build-android -S .
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          -DANDROID_ABI=arm64-v8a
+          -DANDROID_PLATFORM=android-24
+          -DCARAMEL_BUILD_TESTS=OFF
+          -DCARAMEL_BUILD_PREVIEW=OFF
+          -DCARAMEL_SWEETLOADER_DIR="$PWD/sweetloader"
+
+      - name: Build
+        run: cmake --build build-android --target carameloreui --parallel "$(nproc)"
+
+      - name: Strip and package
+        run: |
+          SO=$(find build-android -name 'libcarameloreui.so' | head -1)
+          test -n "$SO" || { echo "libcarameloreui.so was not produced"; exit 1; }
+          STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          "$STRIP" --strip-unneeded "$SO"
+          mkdir -p dist
+          cp "$SO" dist/libcarameloreui.so
+          sha256sum dist/libcarameloreui.so > dist/libcarameloreui.so.sha256
+          ls -l dist
+          file dist/libcarameloreui.so || true
+
+      - name: Verify exports
+        run: |
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" --dyn-syms dist/libcarameloreui.so | grep -q PLGetModRegistration \
+            || { echo "PLGetModRegistration is not exported"; exit 1; }
+          echo "mod registration symbol exported"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libcarameloreui-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Tag: publish the .so and its checksum on the GitHub release.
+  # ---------------------------------------------------------------------------
+  release:
+    name: attach to release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [host, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: libcarameloreui-arm64
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                 --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/libcarameloreui.so dist/libcarameloreui.so.sha256 \
+            --repo "$GITHUB_REPOSITORY" --clobber

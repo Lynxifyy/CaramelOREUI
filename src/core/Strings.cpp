@@ -135,6 +135,12 @@ std::string humanBytes(std::uint64_t bytes) {
     return std::string(buffer.data());
 }
 
+std::string formatMs(float milliseconds) {
+    char buffer[24]{};
+    std::snprintf(buffer, sizeof(buffer), "%.2f ms", static_cast<double>(milliseconds));
+    return buffer;
+}
+
 std::string oneLine(std::string_view text, std::size_t maxBytes) {
     std::string out;
     out.reserve(std::min(text.size(), maxBytes + 3));

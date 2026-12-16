@@ -205,6 +205,25 @@ std::filesystem::path resolveComMojang() {
     return candidates.empty() ? std::filesystem::path{} : candidates.front();
 }
 
+std::vector<std::uint8_t> readFileBytes(const std::filesystem::path& path,
+                                        std::size_t maxBytes) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size == 0 || size > maxBytes) {
+        return {};
+    }
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    std::ifstream input(path, std::ios::binary);
+    if (!input.is_open()) {
+        return {};
+    }
+    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!input) {
+        return {};
+    }
+    return bytes;
+}
+
 std::uint64_t directorySize(const std::filesystem::path& directory, std::size_t maxEntries) {
     std::uint64_t total = 0;
     std::error_code ec;

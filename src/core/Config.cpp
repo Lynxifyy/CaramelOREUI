@@ -116,6 +116,9 @@ std::optional<Settings> fromJson(std::string_view json, Validation* validation) 
     readBool(root, "glass", settings.glass, validation, warnings);
     readBool(root, "showDiagnostics", settings.showDiagnostics, validation, warnings);
     readBool(root, "boostFps", settings.boostFps, validation, warnings);
+    readBool(root, "removeGameplayOverlays", settings.removeGameplayOverlays, validation,
+             warnings);
+    readBool(root, "showFps", settings.showFps, validation, warnings);
     readFloat(root, "uiScale", settings.uiScale, 0.75F, 1.5F, warnings);
     readInt(root, "targetFps", settings.targetFps, 0, 240, warnings);
 
@@ -128,6 +131,9 @@ std::optional<Settings> fromJson(std::string_view json, Validation* validation) 
         }
     }
 
+    if (const auto it = root.find("lastWorldId"); it != root.end() && it->is_string()) {
+        settings.lastWorldId = it->get<std::string>();
+    }
     if (const auto it = root.find("keepOreUiScreens");
         it != root.end() && it->is_array()) {
         settings.keepOreUiScreens.clear();
@@ -150,6 +156,9 @@ std::string toJson(const Settings& settings) {
     root["glass"] = settings.glass;
     root["showDiagnostics"] = settings.showDiagnostics;
     root["boostFps"] = settings.boostFps;
+    root["removeGameplayOverlays"] = settings.removeGameplayOverlays;
+    root["showFps"] = settings.showFps;
+    root["lastWorldId"] = settings.lastWorldId;
     root["uiScale"] = settings.uiScale;
     root["targetFps"] = settings.targetFps;
     root["accent"] = settings.accent;

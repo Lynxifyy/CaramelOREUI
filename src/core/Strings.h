@@ -20,6 +20,7 @@ std::string toUpper(std::string_view text);
 std::string replaceAll(std::string text, std::string_view from, std::string_view to);
 std::string hex(std::uint64_t value);
 std::string humanBytes(std::uint64_t bytes);
+std::string formatMs(float milliseconds);
 /// Collapses runs of whitespace and truncates on a UTF-8 boundary.
 std::string oneLine(std::string_view text, std::size_t maxBytes = 120);
 

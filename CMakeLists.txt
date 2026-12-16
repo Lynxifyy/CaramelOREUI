@@ -1,8 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
-project(CaramelOREUI VERSION 1.0.0 LANGUAGES C CXX)
+project(CaramelOREUI VERSION 1.1.0 LANGUAGES C CXX)
 
 option(CARAMEL_BUILD_TESTS "Build host unit tests" ON)
+option(CARAMEL_BUILD_PREVIEW "Build the SVG UI preview tool (host only)" ON)
 option(CARAMEL_USE_SYSTEM_DEPS "Use system Dear ImGui / nlohmann-json instead of FetchContent" OFF)
+set(CARAMEL_SWEETLOADER_DIR "" CACHE PATH
+    "Path to a SweetLoader checkout; its include/ directory provides pl/*.hpp")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +18,6 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
-include(EmbedAssets)
 
 # ---------------------------------------------------------------------------
 # Dependencies (pinned; FetchContent so a bare checkout builds)
@@ -25,7 +27,6 @@ if(CARAMEL_USE_SYSTEM_DEPS)
     add_library(caramel_imgui INTERFACE)
     target_include_directories(caramel_imgui INTERFACE ${IMGUI_INCLUDE_DIR})
     target_sources(caramel_imgui INTERFACE ${IMGUI_SOURCES})
-    target_compile_definitions(caramel_imgui INTERFACE IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 else()
     include(FetchContent)
     set(FETCHCONTENT_QUIET OFF)
@@ -35,9 +36,11 @@ else()
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(nlohmann_json)
 
+    # Pinned: CaramelUI is written against this ImGui (the canvas backend uses
+    # ImDrawList primitives whose signatures changed in 1.92).
     FetchContent_Declare(imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
-        GIT_TAG v1.92.9b
+        GIT_TAG v1.91.9b
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(imgui)
 
@@ -51,12 +54,15 @@ else()
         ${imgui_SOURCE_DIR}
         ${imgui_SOURCE_DIR}/backends)
     target_compile_definitions(caramel_imgui PUBLIC
-        IMGUI_DISABLE_OBSOLETE_FUNCTIONS
-        IMGUI_IMPL_OPENGL_ES3)
+        IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    if(ANDROID)
+        target_compile_definitions(caramel_imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
-# CaramelOREUI core (pure logic, no Android or ImGui dependency)
+# CaramelOREUI core: UI, OreUI removal, engine and hooks.
+# No Android headers and no GL, so the host tests exercise exactly this code.
 # ---------------------------------------------------------------------------
 add_library(caramel_core STATIC
     src/core/Log.cpp
@@ -70,11 +76,29 @@ add_library(caramel_core STATIC
     src/game/Offsets.cpp
     src/game/Engine.cpp
     src/game/GameCommands.cpp
+    src/hook/Detour.cpp
     src/oreui/ScreenGate.cpp
+    src/oreui/OreUiRemover.cpp
+    src/platform/Android.cpp
+    src/platform/Graphics.cpp
+    src/platform/Jni.cpp
     src/ui/Anim.cpp
-    src/ui/Layout.cpp
+    src/ui/App.cpp
+    src/ui/Canvas.cpp
     src/ui/FrameGovernor.cpp
-    src/ui/Theme.cpp)
+    src/ui/Icons.cpp
+    src/ui/Layout.cpp
+    src/ui/Router.cpp
+    src/ui/Theme.cpp
+    src/ui/Widgets.cpp
+    src/ui/screens/Common.cpp
+    src/ui/screens/DiagnosticsScreen.cpp
+    src/ui/screens/HomeScreen.cpp
+    src/ui/screens/ModsScreen.cpp
+    src/ui/screens/PauseScreen.cpp
+    src/ui/screens/Screens.cpp
+    src/ui/screens/SettingsScreen.cpp
+    src/ui/screens/WorldsScreen.cpp)
 target_include_directories(caramel_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -84,65 +108,81 @@ target_compile_definitions(caramel_core PUBLIC
 caramel_set_warnings(caramel_core)
 
 # ---------------------------------------------------------------------------
-# Shared object: libcarameloreui.so
+# Render backend: Canvas -> ImDrawList, plus the ImGui/GL ES host.
+# Built on every platform so a host build still compile-checks it.
 # ---------------------------------------------------------------------------
-add_library(carameloreui SHARED
-    src/mod/Entry.cpp
-    src/mod/CaramelMod.cpp
-    src/oreui/OreUiRemover.cpp
-    src/game/ClientInstance.cpp
-    src/render/EglHook.cpp
-    src/render/Gl.cpp
-    src/render/ImGuiBackend.cpp
-    src/render/Overlay.cpp
-    src/platform/Android.cpp
-    src/platform/Assets.cpp
-    src/ui/Fonts.cpp
-    src/ui/Canvas.cpp
-    src/ui/Icons.cpp
-    src/ui/Widgets.cpp
-    src/ui/Router.cpp
-    src/ui/screens/Screens.cpp)
-target_link_libraries(carameloreui PRIVATE caramel_core caramel_imgui)
-target_include_directories(carameloreui PRIVATE
+add_library(caramel_render STATIC
+    src/render/ImguiCanvas.cpp
+    src/render/ImguiHost.cpp)
+target_link_libraries(caramel_render PUBLIC caramel_core caramel_imgui)
+target_include_directories(caramel_render PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_definitions(carameloreui PRIVATE
-    CARAMEL_VERSION="${PROJECT_VERSION}")
-caramel_embed_assets(carameloreui
-    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-SemiBold.otf
-    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Inter-Medium.otf
-    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/Poppins-SemiBold.ttf)
+caramel_set_warnings(caramel_render)
+
+# ---------------------------------------------------------------------------
+# Shared object: libcarameloreui.so
+#
+# A sweetloader mod. Only the mod registration symbol is exported; everything
+# else is hidden, so the mod cannot collide with the loader's own ImGui copy.
+# The host has no sweetloader, so the mod target exists only for Android.
+# ---------------------------------------------------------------------------
 if(ANDROID)
-    target_link_libraries(carameloreui PRIVATE android log)
+    add_library(carameloreui SHARED src/mod/Mod.cpp)
+    target_link_libraries(carameloreui PRIVATE caramel_render)
+    target_include_directories(carameloreui PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(carameloreui PRIVATE
+        CARAMEL_VERSION="${PROJECT_VERSION}")
     set_target_properties(carameloreui PROPERTIES
         OUTPUT_NAME "carameloreui"
-        ANDROID_ARM_MODE arm)
-else()
-    # Desktop build is a smoke target: it links the pure core and the ImGui
-    # backend against GL stubs, so CI can catch compile regressions cheaply.
-    target_compile_definitions(carameloreui PRIVATE CARAMEL_DESKTOP_SMOKE=1)
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    if(CARAMEL_SWEETLOADER_DIR)
+        target_include_directories(carameloreui PRIVATE "${CARAMEL_SWEETLOADER_DIR}/include")
+        target_compile_definitions(carameloreui PRIVATE CARAMEL_WITH_SWEETLOADER=1)
+    endif()
+    target_link_libraries(carameloreui PRIVATE android log EGL GLESv3)
+    target_link_options(carameloreui PRIVATE
+        -Wl,--allow-shlib-undefined
+        -Wl,-z,max-page-size=16384)
+    set_target_properties(carameloreui PROPERTIES ANDROID_ARM_MODE arm)
+    caramel_set_warnings(carameloreui)
 endif()
-caramel_set_warnings(carameloreui)
 
 # ---------------------------------------------------------------------------
 # Host tests
 # ---------------------------------------------------------------------------
-if(CARAMEL_BUILD_TESTS)
+if(CARAMEL_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
     add_executable(caramel_tests
         tests/main.cpp
-        tests/test_pattern.cpp
-        tests/test_elf.cpp
-        tests/test_config.cpp
-        tests/test_offsets.cpp
         tests/test_anim.cpp
-        tests/test_layout.cpp
-        tests/test_theme.cpp
+        tests/test_config.cpp
+        tests/test_elf.cpp
         tests/test_frame_governor.cpp
+        tests/test_layout.cpp
+        tests/test_offsets.cpp
+        tests/test_pattern.cpp
+        tests/test_router.cpp
         tests/test_screen_gate.cpp
-        tests/test_strings.cpp)
+        tests/test_strings.cpp
+        tests/test_theme.cpp
+        tests/test_widgets.cpp)
     target_link_libraries(caramel_tests PRIVATE caramel_core)
     target_include_directories(caramel_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME caramel_tests COMMAND caramel_tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# UI preview: renders the real screens to SVG on a workstation
+# ---------------------------------------------------------------------------
+if(CARAMEL_BUILD_PREVIEW AND NOT ANDROID)
+    add_executable(caramel_uipreview tools/uipreview/main.cpp)
+    target_link_libraries(caramel_uipreview PRIVATE caramel_core)
+    target_include_directories(caramel_uipreview PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+    caramel_set_warnings(caramel_uipreview)
 endif()

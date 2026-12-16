@@ -1,1 +1,142 @@
 # CaramelOREUI
+
+A native `arm64-v8a` `.so` for Minecraft Bedrock on Android that turns OreUI's
+screens off and puts CaramelUI in their place: a hand-drawn, animated,
+all-C++ interface with no HTML, no JSON layouts and no per-frame allocations.
+
+Part of the Caramel stack — [CaramelClient](https://github.com/ChimeraAnt-DEV/CaramelClient)
+is the client, [SweetLoader](https://github.com/ChimeraAnt-DEV/SweetLoader) is
+the loader this mod runs inside, and the offsets come from the
+[Bedrock offsets archive](https://github.com/Lynxifyy/Minecraft-bedrock-offsets-).
+
+![Home](docs/preview/home.png)
+
+| Worlds | Settings | Status | Pause |
+|---|---|---|---|
+| ![Worlds](docs/preview/worlds.png) | ![Settings](docs/preview/settings.png) | ![Status](docs/preview/status.png) | ![Pause](docs/preview/pause.png) |
+
+The screenshots above are not mock-ups: `caramel_uipreview` renders the real
+screen code through a recording canvas and writes SVG, and the PNGs are those
+SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
+
+## What it does
+
+1. **Removes OreUI.** It hooks the function that builds OreUI's per-screen
+   switch map, lets it run, then replaces every screen's two
+   `std::function<bool()>` gates with a lambda that returns `false`. The engine
+   therefore never routes to an OreUI screen. Gameplay overlays (chat, death
+   screen, safe-zone banner) keep their original gates unless you opt in.
+2. **Answers the same question.** A replaced gate returns `false` *and* records
+   which screen asked. That single signal is how CaramelUI knows the game wanted
+   to show a menu, so the right Caramel screen opens at the right moment without
+   hooking the screen stack.
+3. **Draws the replacement.** One `ImDrawList` per frame through
+   `pl::render::RegisterRenderCallback`, fed by a backend-agnostic `Canvas`
+   interface. Touch and key events are consumed while the overlay is up.
+
+## How the pieces fit
+
+```
+src/core      ELF reader, pattern scanner, RTTI walker, inline/vtable/GOT hooks, config, log
+src/game      offset table (1.26.66.1), engine attach, world/level reads
+src/oreui     ScreenGate policy, OreUiRemover (the switch-map hook)
+src/hook      Detour: sweetloader's hook backend in-game, in-tree fallback on host
+src/ui        Canvas, Icons, Widgets, Router, App, Theme, Anim, FrameGovernor, screens/
+src/render    ImguiCanvas (Canvas -> ImDrawList), ImguiHost (context, fonts, GL ES 3)
+src/platform  JNI bridge, BACK key dispatch, JPEG -> GL texture
+src/mod       the sweetloader mod: lifecycle, render seam, input bridge
+tools/uipreview  renders every screen to SVG on a workstation
+```
+
+Nothing above `src/render` and `src/mod` knows the platform exists, which is why
+93 host tests can drive the real UI code without a device.
+
+## Building
+
+### The `.so` (what you ship)
+
+CI does this on every push (`.github/workflows/build.yml`), and a `v*` tag
+attaches `libcarameloreui.so` plus its SHA-256 to the release:
+
+```bash
+git clone --depth 1 https://github.com/ChimeraAnt-DEV/SweetLoader.git sweetloader
+
+cmake -B build-android -S . \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+  -DCARAMEL_BUILD_TESTS=OFF -DCARAMEL_BUILD_PREVIEW=OFF \
+  -DCARAMEL_SWEETLOADER_DIR="$PWD/sweetloader"
+cmake --build build-android --target carameloreui -j
+```
+
+Output: `build-android/libcarameloreui.so`. Only `PLGetModRegistration` is
+exported; everything else is hidden so the mod cannot collide with the loader's
+own ImGui copy.
+
+### Tests and preview (host)
+
+```bash
+cmake -B build -S . && cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/caramel_uipreview preview && ls preview/*.svg
+```
+
+## Installing
+
+Copy `libcarameloreui.so` into the loader's mods directory as
+`CaramelOREUI/libcarameloreui.so`, next to a manifest that names the library.
+CaramelOREUI writes `caramel.json` and `caramel.log` into its own data directory.
+
+## Configuration
+
+`caramel.json`, created on first run:
+
+| key | default | meaning |
+|---|---|---|
+| `removeOreUi` | `true` | master switch for the gate replacement |
+| `removeGameplayOverlays` | `false` | also drop chat/death/safe-zone gates |
+| `keepOreUiScreens` | `[]` | screen keys to leave alone, e.g. `["OreUI::EntryPoints::DeathScreen"]` |
+| `showCaramelUi` | `true` | draw CaramelUI at all |
+| `accent` | `"blue"` | `blue`, `caramel`, `violet`, `green`, `red` |
+| `glass` | `true` | translucent panels instead of flat fills |
+| `uiScale` | `1.0` | multiplier on top of the density fit |
+| `showFps` | `false` | frame counter in the corner |
+| `lastWorldId` | `""` | the world the Home card shows |
+
+A corrupt config is moved aside as `caramel.json.corrupt-<stamp>` and replaced
+with defaults, so a bad edit never leaves the mod unable to start.
+
+## Status screen
+
+`Status` is the honest one. It reports whether the engine attached, which
+mechanism removed OreUI, how many screens were dropped, the frame budget the
+governor settled on, and the last log lines — so a failed hook is visible in
+game instead of being a silent no-op.
+
+## What is version-pinned
+
+The offset table is generated from the `1.26.66.1` archive. On a different
+build the signature scan may still find the OreUI init function, but class
+offsets (RTTI, vtable indices) are not portable. When the build does not match,
+CaramelOREUI refuses the hook, reports `Degraded` with the reason, and leaves the
+game untouched — it never half-patches.
+
+## Limits worth knowing
+
+- **Resume** dispatches an Android `BACK` key to the current activity. SDL's
+  Android backend only enqueues that event, so it is safe off the UI thread; if
+  the activity cannot be found, the overlay closes and logs why.
+- **Launching a world** is not wired in this build: there is no stable offset for
+  the world-open path in the archive, so the Play button closes the overlay and
+  leaves you in the game's own Play flow rather than pretending to start a world.
+- Text is drawn with the system Roboto. Minecraft's own font is not redistributed
+  with this mod.
+
+## Credits
+
+- Offsets: [Lynxifyy/Minecraft-bedrock-offsets-](https://github.com/Lynxifyy/Minecraft-bedrock-offsets-)
+- Removal mechanism reference: [QYCottage/ForceCloseOreUI](https://github.com/QYCottage/ForceCloseOreUI)
+- Renderer: [Dear ImGui](https://github.com/ocornut/imgui) v1.91.9b (MIT)
+- JSON: [nlohmann/json](https://github.com/nlohmann/json) v3.11.3 (MIT)
+
+CaramelOREUI is not affiliated with Mojang or Microsoft.

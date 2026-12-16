@@ -57,6 +57,11 @@ bool writeOption(const std::filesystem::path& optionsFile, std::string_view key,
 std::vector<std::filesystem::path> comMojangCandidates();
 std::filesystem::path resolveComMojang();
 
+/// Reads a small file (icons, manifests). Returns empty on failure or when the
+/// file exceeds @p maxBytes.
+std::vector<std::uint8_t> readFileBytes(const std::filesystem::path& path,
+                                        std::size_t maxBytes = 4U * 1024U * 1024U);
+
 /// Recursive size with a hard cap on visited entries so a pathological folder
 /// cannot stall the render thread.
 std::uint64_t directorySize(const std::filesystem::path& directory,
