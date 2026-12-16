@@ -34,6 +34,19 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
    `pl::render::RegisterRenderCallback`, fed by a backend-agnostic `Canvas`
    interface. Touch and key events are consumed while the overlay is up.
 
+### Why the loader's entry points are resolved, not linked
+
+The client loads its preloader with `System.loadLibrary`, which is `RTLD_LOCAL`,
+and the preloader dlopens every mod `RTLD_LOCAL` too. A mod's undefined `pl::`
+symbol is therefore looked up in the global scope and the mod's own dependencies
+— neither holds the preloader — so the mod dies with `dlopen failed: cannot
+locate symbol` before a line of it runs. `src/mod/LoaderApi` resolves the four
+entry points with `dlsym` on the already-mapped preloader instead, and the `.so`
+ships with **zero** undefined `pl::` symbols; CI fails the build if one returns.
+The mangled names are read back from the compiler at configure time
+(`tools/gen_loader_symbols.py`), so a signature change breaks the build rather
+than the mod at runtime.
+
 ## How the pieces fit
 
 ```
@@ -44,12 +57,13 @@ src/hook      Detour: sweetloader's hook backend in-game, in-tree fallback on ho
 src/ui        Canvas, Icons, Widgets, Router, App, Theme, Anim, FrameGovernor, screens/
 src/render    ImguiCanvas (Canvas -> ImDrawList), ImguiHost (context, fonts, GL ES 3)
 src/platform  JNI bridge, BACK key dispatch, JPEG -> GL texture
-src/mod       the sweetloader mod: lifecycle, render seam, input bridge
+src/mod       the sweetloader mod: lifecycle, dlsym'd loader API, render seam, input bridge
 tools/uipreview  renders every screen to SVG on a workstation
 ```
 
 Nothing above `src/render` and `src/mod` knows the platform exists, which is why
-93 host tests can drive the real UI code without a device.
+100 host tests can drive the real UI code without a device — including a stand-in
+preloader that the tests dlopen `RTLD_LOCAL` to exercise the `dlsym` path.
 
 ## Building
 

@@ -12,6 +12,7 @@
 #include "core/Config.h"
 #include "core/Log.h"
 #include "game/Engine.h"
+#include "mod/LoaderApi.h"
 #include "oreui/OreUiRemover.h"
 #include "platform/Android.h"
 #include "platform/Jni.h"
@@ -62,6 +63,7 @@ private:
     bool onKey(const pl::input::KeyEvent& event);
     bool onText(const pl::input::TextInputEvent& event);
 
+    void attachToHost();
     void showScreen(oreui::ScreenId screen);
     void applySettings();
 
@@ -74,6 +76,7 @@ private:
     config::Settings settings_;
     bool enabled_{false};
     bool visible_{false};
+    bool frameSeen_{false};
     double lastFrameTime_{0.0};
     float uiScale_{1.0F};
 };
@@ -125,16 +128,7 @@ bool CaramelMod::load(pl::mod::ModContext& context) {
                    oreui::OreUiRemover::instance().report().reason);
     }
 
-    if (!pl::render::RegisterRenderCallback(
-            [this](const pl::render::RenderContext& frame) { onFrame(frame); })) {
-        log::error(kTag, "render callback rejected; CaramelUI cannot draw");
-    }
-    pl::input::registerTouchCallback(
-        [this](const pl::input::TouchEvent& event) { return onTouch(event); });
-    pl::input::registerKeyCallback(
-        [this](const pl::input::KeyEvent& event) { return onKey(event); });
-    pl::input::registerTextInputCallback(
-        [this](const pl::input::TextInputEvent& event) { return onText(event); });
+    attachToHost();
     return true;
 }
 
@@ -163,6 +157,33 @@ bool CaramelMod::unload(pl::mod::ModContext& context) {
     return true;
 }
 
+void CaramelMod::attachToHost() {
+    const loader::Api& host = loader::api();
+    if (!host.usable()) {
+        log::errorf(kTag, "the preloader does not export ",
+                    host.missing ? host.missing : "pl::render",
+                    "; CaramelUI cannot draw. OreUI removal is unaffected.");
+        return;
+    }
+    log::infof(kTag, "preloader API resolved from ", host.source);
+    if (!host.registerRenderCallback(
+            [this](const pl::render::RenderContext& frame) { onFrame(frame); })) {
+        log::error(kTag, "render callback rejected; CaramelUI cannot draw");
+    }
+    if (host.registerTouchCallback) {
+        host.registerTouchCallback(
+            [this](const pl::input::TouchEvent& event) { return onTouch(event); });
+    }
+    if (host.registerKeyCallback) {
+        host.registerKeyCallback(
+            [this](const pl::input::KeyEvent& event) { return onKey(event); });
+    }
+    if (host.registerTextInputCallback) {
+        host.registerTextInputCallback(
+            [this](const pl::input::TextInputEvent& event) { return onText(event); });
+    }
+}
+
 void CaramelMod::applySettings() {
     ui::App::instance().setSettings(settings_);
     oreui::OreUiRemover::instance().setPolicy(policyFrom(settings_));
@@ -184,6 +205,10 @@ void CaramelMod::hide() {
 void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
     if (!enabled_) {
         return;
+    }
+    if (!frameSeen_) {
+        frameSeen_ = true;
+        log::infof(kTag, "render seam live: ", frame.viewportWidth, "x", frame.viewportHeight);
     }
     if (const auto requested = oreui::OreUiRemover::takeRequestedScreen();
         requested != oreui::ScreenId::None) {

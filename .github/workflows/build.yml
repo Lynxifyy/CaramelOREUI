@@ -22,12 +22,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The mod resolves the preloader's entry points with dlsym; the host tests
+      # need the same headers to build their stand-in preloader.
+      - name: Fetch sweetloader headers
+        run: git clone --depth 1 https://github.com/ChimeraAnt-DEV/SweetLoader.git sweetloader
+
       - name: Configure
         run: >
           cmake -B build -S .
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCARAMEL_BUILD_TESTS=ON
           -DCARAMEL_BUILD_PREVIEW=ON
+          -DCARAMEL_SWEETLOADER_DIR="$PWD/sweetloader"
 
       - name: Build
         run: cmake --build build --parallel "$(nproc)"
@@ -109,6 +115,17 @@ jobs:
           echo "exported symbols:"; echo "$EXPORTS"
           if [ "$EXPORTS" != "PLGetModRegistration" ]; then
             echo "export surface changed; expected PLGetModRegistration only"
+            exit 1
+          fi
+
+          # The client loads its preloader with System.loadLibrary (RTLD_LOCAL) and
+          # dlopens mods RTLD_LOCAL, so an undefined pl:: symbol fails the mod's
+          # own dlopen. Every entry point is a dlsym'd pointer instead.
+          UNRESOLVED_PL=$("$READELF" --dyn-syms --wide "$SO" \
+            | awk '$7 == "UND" { print $8 }' | grep -c '^_ZN2pl' || true)
+          if [ "$UNRESOLVED_PL" != "0" ]; then
+            echo "$UNRESOLVED_PL unresolved pl:: symbol(s); the mod cannot be dlopened"
+            "$READELF" --dyn-syms --wide "$SO" | awk '$7 == "UND" { print $8 }' | grep '^_ZN2pl'
             exit 1
           fi
 
