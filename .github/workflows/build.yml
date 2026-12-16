@@ -97,9 +97,9 @@ jobs:
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           SO=dist/libcarameloreui.so
 
-          "$READELF" -h "$SO" | grep -q "AArch64" \
+          "$READELF" -h "$SO" | grep -Fq "AArch64" \
             || { echo "not an arm64 object"; exit 1; }
-          "$READELF" -d "$SO" | grep -q "libc\+\+_shared.so" \
+          "$READELF" -d "$SO" | grep -Fq "libc++_shared.so" \
             || { echo "must link the client's libc++_shared.so"; exit 1; }
 
           # A mod loaded into a process that already has ImGui must export one
@@ -113,7 +113,7 @@ jobs:
           fi
 
           # Android 15 devices may run 16 KiB pages.
-          "$READELF" -l "$SO" | awk '/LOAD/ { print $NF }' | grep -qv "0x4000" \
+          "$READELF" -l "$SO" | awk '/LOAD/ { print $NF }' | grep -Fqv "0x4000" \
             && { echo "load segments are not 16 KiB aligned"; exit 1; }
           echo "shared object verified"
 
