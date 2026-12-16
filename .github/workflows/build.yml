@@ -54,17 +54,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: android-actions/setup-android@v3
-
-      - name: Install NDK and CMake
+      # Straight from Google: the setup-android action's bundled sdkmanager
+      # rejects the runner's cmdline-tools and cannot resolve the NDK package.
+      - name: Install NDK r27c
         run: |
-          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          curl -sSLo "$RUNNER_TEMP/ndk.zip" \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
 
       - name: Fetch sweetloader headers
         run: git clone --depth 1 https://github.com/ChimeraAnt-DEV/SweetLoader.git sweetloader
