@@ -206,12 +206,47 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
         }
         return false;
     };
-    std::size_t verified = 0;
-    for (const auto& [address, name] : targets) {
-        std::uintptr_t slot = 0;
-        if (mem::read(address, &slot, sizeof(slot)) && inCode(slot)) {
-            ++verified;
+    // The library can be mapped more than once - a client that extracts it, a
+    // loader that maps it again - and `findModule` merges every mapping into one
+    // span. An offset is only meaningful against the mapping the game runs, so
+    // every candidate base is scored and the best one wins.
+    std::vector<std::uintptr_t> bases{table.base};
+    for (const auto& region : engine.module().regions) {
+        if (region.offset == 0 && region.start != table.base) {
+            bases.push_back(region.start);
         }
+    }
+    const auto score = [&targets, &inCode, &table](std::uintptr_t base) {
+        std::size_t hits = 0;
+        for (const auto& [address, name] : targets) {
+            std::uintptr_t slot = 0;
+            if (mem::read(base + (address - table.base), &slot, sizeof(slot)) && inCode(slot)) {
+                ++hits;
+            }
+        }
+        return hits;
+    };
+    std::size_t verified = 0;
+    std::uintptr_t base = table.base;
+    for (const auto candidate : bases) {
+        const std::size_t hits = score(candidate);
+        if (bases.size() > 1) {
+            log::infof(kTag, "base ", strings::hex(candidate), ": ", hits, "/", targets.size(),
+                       " verified");
+        }
+        if (hits > verified) {
+            verified = hits;
+            base = candidate;
+        }
+    }
+    if (base != table.base) {
+        log::infof(kTag, "using base ", strings::hex(base), " instead of ",
+                   strings::hex(table.base));
+        std::unordered_map<std::uintptr_t, std::string> rebased;
+        for (auto& [address, name] : targets) {
+            rebased.emplace(base + (address - table.base), std::move(name));
+        }
+        targets = std::move(rebased);
     }
     log::infof(kTag, "pinned table verified: ", verified, "/", targets.size(), " entry points");
     if (verified * 4 < targets.size() * 3) {
