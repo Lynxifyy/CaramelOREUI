@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <string>
 
@@ -388,6 +389,10 @@ bool OreUiRemover::install(const Policy& policy) {
         return false;
     }
 
+    // Whatever the removal path does, the screen watch runs: it is how this
+    // build's UI gets identified at all.
+    startHeapWatch();
+
     // Pinned builds know where the entry-point vtables are, and the function
     // that registers them has to name each one. That is exact and it is cheap,
     // so it runs before the string scan, which costs seconds on a 300 MB image.
@@ -404,6 +409,19 @@ bool OreUiRemover::install(const Policy& policy) {
         }
         log::warnf(kTag, "vtable candidate ", strings::hex(candidate->start), " refused: ",
                    hook_.refusal());
+    }
+
+    // A pinned build whose entry points nothing references has no map to find,
+    // and the literal and pattern scans below cost ~9 seconds at startup proving
+    // it again. They stay for unpinned builds, where they are the only lead.
+    if (engine.build().pinned) {
+        report_.state = RemovalState::Degraded;
+        report_.reason =
+            "1.26.60 has no OreUI screen map (entry points verified, none referenced); "
+            "screens are router-driven";
+        log::warnf(kTag, "OreUI removal degraded: ", report_.reason);
+        log::infof(kTag, "skipping the string and pattern scans; nothing in this image holds a map");
+        return false;
     }
 
     // Discovery next: it follows the screen-name literals the map builder
@@ -522,6 +540,23 @@ void OreUiRemover::onOreUiInitialised(void* oreUi) {
     report_.applied = true;
     log::infof(kTag, "OreUI switch map rewritten: ", applied.entriesRemoved, "/", seen,
                " screens removed");
+}
+
+void OreUiRemover::startHeapWatch() {
+    static bool started = false;
+    if (started) {
+        return;
+    }
+    started = true;
+    std::thread([] {
+        // Two passes with a pause between them, so a screen opened early is not
+        // missed. Read-only: every chunk is bounds-checked against the maps
+        // snapshot taken when the watch started.
+        for (int round = 0; round < 6; ++round) {
+            OreUiRemover::instance().sampleHeap();
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+    }).detach();
 }
 
 void OreUiRemover::sampleHeap() {

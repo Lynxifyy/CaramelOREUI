@@ -53,6 +53,9 @@ public:
     /// once per frame; it never reads more than a few MiB per call.
     void sampleHeap();
 
+    /// Starts the background heap watch once, independent of the render seam.
+    void startHeapWatch();
+
     /// The screen the engine most recently asked OreUI to show, or `None`.
     ///
     /// Every replaced gate returns false *and* records which screen asked, so

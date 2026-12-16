@@ -256,9 +256,6 @@ void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
         frameSeen_ = true;
         log::infof(kTag, "render seam live: ", frame.viewportWidth, "x", frame.viewportHeight);
     }
-    if (enabled_) {
-        oreui::OreUiRemover::instance().sampleHeap();
-    }
     if (const auto requested = oreui::OreUiRemover::takeRequestedScreen();
         enabled_ && requested != oreui::ScreenId::None) {
         showScreen(requested);
