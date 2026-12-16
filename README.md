@@ -51,18 +51,27 @@ it touches at least six. Before any of that the table is checked against the
 running library: every vtable slot must point into the module's own code. A
 build id match plus that check is the only combination allowed to patch.
 
-### 1.26.60 has no screen map
+### 1.26.60: the map is keyed on strings, not classes
 
-The pinned table verifies 41/41 entry-point vtables on 1.26.60, and nothing in
-the image references any of them: no code, no data, no GOT slot. Those classes
-are dead code in this build. OreUI here is a router (`OreUI::RouterLocation`,
-`OreUI::RouterAction`) over 189 `*ScreenController` classes with 54-slot vtables,
-and the screens themselves are described by JSON, not by a C++ map.
+The pinned table verifies 41/41 entry-point vtables on 1.26.60 and nothing in the
+image references any of them — no code, no data, no GOT slot. That rules out a
+map of *classes*, and for a while the mod read it as "no map at all" and gave up.
 
-So there is nothing to clear. The mod watches the heap instead, once per frame
-with a small read budget, and logs every live `*ScreenController` by its type
-name. That is the list of screens this build actually opens, and the hook point
-for filtering them.
+It was half wrong. `OreUi::mConfigs` is an `unordered_map<std::string, Config>`
+of feature gates, filled by a function with a stable prologue, which is how
+ForceCloseOreUI reaches it. On a pinned build that prologue is now used, and the
+most specific matching signature wins; several patterns landing on one address is
+not a conflict, since the short signatures are prefixes of the long ones.
+
+A prologue is a weak identifier, though. It matched a hot function on this build
+once and killed the game, so the detour does not trust the object it is handed:
+
+* one load reads the libc++ element count at `+8`; outside 4..4096 the object is
+  left alone and the log says so. Walking a container that is not one segfaults
+  mid-iteration, which is what the old code did.
+* only then is the map validated, key by key, and rewritten.
+* an empty map is skipped and retried on the next call, and the init is re-applied
+  on every call: a resource or language reload re-inserts the original gates.
 
 ### When the scan finds no OreUI screen names
 

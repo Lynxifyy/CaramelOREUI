@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -53,6 +54,9 @@ public:
     /// once per frame; it never reads more than a few MiB per call.
     void sampleHeap();
 
+    /// Logs (a few times) that an object the detour was handed is not a map.
+    void noteRejectedObject(void* oreUi, std::size_t count);
+
     /// Starts the background heap watch once, independent of the render seam.
     void startHeapWatch();
 
@@ -81,6 +85,7 @@ private:
     Policy policy_{};
     RemovalReport report_{};
     void* appliedObject_{nullptr};
+    std::atomic<std::size_t> rejected_{};
 };
 
 }  // namespace caramel::oreui

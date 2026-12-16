@@ -90,8 +90,20 @@ void* oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void*
     }
     // The hook can come from a pattern, so the argument is not proven to be a
     // map: a misidentified function must not be dereferenced.
-    if (oreUi != nullptr && mem::readable(reinterpret_cast<std::uintptr_t>(oreUi), 4 * sizeof(void*))) {
-        OreUiRemover::instance().onOreUiInitialised(oreUi);
+    if (oreUi != nullptr &&
+        mem::readable(reinterpret_cast<std::uintptr_t>(oreUi), sizeof(abi::OreUi))) {
+        // libc++ keeps the element count at +8. Reading it is one load; walking
+        // the container is not, and a wrong object segfaults mid-iteration. The
+        // count decides whether this can be a map at all.
+        std::size_t count = 0;
+        if (mem::read(reinterpret_cast<std::uintptr_t>(oreUi) + sizeof(std::uintptr_t), &count,
+                      sizeof(count))) {
+            if (count >= 4 && count <= 4096) {
+                OreUiRemover::instance().onOreUiInitialised(oreUi);
+            } else {
+                OreUiRemover::instance().noteRejectedObject(oreUi, count);
+            }
+        }
     }
     return result;
 }
@@ -368,6 +380,40 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
     return ranked.front();
 }
 
+struct PatternHit {
+    std::uintptr_t address{};
+    std::size_t patternIndex{};
+};
+
+/// The prologue shape ForceCloseOreUI uses to reach the function that fills
+/// `OreUi::mConfigs`. A prologue is a weak identifier - it matched a hot function
+/// on this very build once and killed the game - so a hit is only acted on after
+/// the object behind it passes the count probe in the detour.
+std::optional<PatternHit> locateByPattern(game::Engine& engine) {
+    std::optional<PatternHit> best;
+    std::size_t bestLength = 0;
+    std::unordered_set<std::uintptr_t> distinct;
+    for (std::size_t index = 0; index < std::size(kInitPatterns); ++index) {
+        const auto& pattern = kInitPatterns[index];
+        const auto address = engine.resolveSignature(pattern.signature);
+        if (!address) {
+            continue;
+        }
+        distinct.insert(*address);
+        log::infof(kTag, "pattern ", index, " matched at ", strings::hex(*address));
+        const std::size_t length = std::strlen(pattern.signature);
+        if (!best || length > bestLength) {
+            best = PatternHit{*address, index};
+            bestLength = length;
+        }
+    }
+    if (best && distinct.size() > 1) {
+        log::warnf(kTag, "patterns disagree: ", distinct.size(),
+                   " functions; using the most specific (pattern ", best->patternIndex, ")");
+    }
+    return best;
+}
+
 }  // namespace
 
 bool OreUiRemover::install(const Policy& policy) {
@@ -415,12 +461,28 @@ bool OreUiRemover::install(const Policy& policy) {
     // and the literal and pattern scans below cost ~9 seconds at startup proving
     // it again. They stay for unpinned builds, where they are the only lead.
     if (engine.build().pinned) {
+        // Nothing references the entry-point vtables, but that only rules out a
+        // map of *classes*. The config map is keyed on strings and filled by a
+        // function with a stable prologue, so the prologue is the lead left.
+        if (const auto hit = locateByPattern(engine); hit.has_value()) {
+            void* detour = reinterpret_cast<void*>(&oreUiInitDetour);
+            if (hook_.install(reinterpret_cast<void*>(hit->address), detour, &original_)) {
+                g_original = original_;
+                report_.state = RemovalState::Active;
+                report_.mechanism = "pinned-pattern";
+                report_.reason = "config builder found by prologue pattern";
+                log::infof(kTag, "config builder hook installed at ",
+                           strings::hex(hit->address), " (pattern ", hit->patternIndex, ")");
+                return true;
+            }
+            log::warnf(kTag, "pattern hit ", strings::hex(hit->address), " refused: ",
+                       hook_.refusal());
+            report_.reason = "pattern hook refused: " + hook_.refusal();
+        } else {
+            report_.reason = "no prologue pattern matched this pinned build";
+        }
         report_.state = RemovalState::Degraded;
-        report_.reason =
-            "1.26.60 has no OreUI screen map (entry points verified, none referenced); "
-            "screens are router-driven";
         log::warnf(kTag, "OreUI removal degraded: ", report_.reason);
-        log::infof(kTag, "skipping the string and pattern scans; nothing in this image holds a map");
         return false;
     }
 
@@ -520,9 +582,36 @@ void OreUiRemover::setPolicy(const Policy& policy) {
     }
 }
 
-void OreUiRemover::onOreUiInitialised(void* oreUi) {
-    if (oreUi == nullptr || oreUi == appliedObject_) {
+void OreUiRemover::noteRejectedObject(void* oreUi, std::size_t count) {
+    if (rejected_.fetch_add(1) >= 6) {
         return;
+    }
+    log::warnf(kTag, "object ", strings::hex(reinterpret_cast<std::uintptr_t>(oreUi)),
+               " holds ", count, " entries; not a config map, leaving it alone");
+}
+
+void OreUiRemover::onOreUiInitialised(void* oreUi) {
+    if (oreUi == nullptr) {
+        return;
+    }
+    // The init can run again on the same object - a resource or language reload -
+    // and re-insert the entries with their original gates, so every call
+    // re-applies. The rewrite is idempotent.
+    const bool first = oreUi != appliedObject_;
+    auto& map = *static_cast<abi::OreUi*>(oreUi);
+    if (map.configs.empty()) {
+        return;
+    }
+    if (first) {
+        std::size_t shown = 0;
+        for (const auto& entry : map.configs) {
+            if (shown++ >= 48) {
+                break;
+            }
+            log::infof(kTag, "config entry: ", entry.first);
+        }
+        log::infof(kTag, "config map at ", strings::hex(reinterpret_cast<std::uintptr_t>(oreUi)),
+                   " holds ", map.configs.size(), " entries");
     }
     std::size_t seen = 0;
     const RemovalReport applied = applyToConfigs(oreUi, policy_, &seen);
@@ -638,7 +727,15 @@ RemovalReport OreUiRemover::applyToConfigs(void* oreUiPtr, const Policy& policy,
             continue;
         }
         std::size_t index = 0;
-        if (requests.count < requests.keys.size()) {
+        bool known = false;
+        for (std::size_t i = 0; i < requests.count; ++i) {
+            if (entry.first == requests.keys[i].data()) {
+                index = i;
+                known = true;
+                break;
+            }
+        }
+        if (!known && requests.count < requests.keys.size()) {
             index = requests.count++;
             const std::size_t length =
                 std::min(entry.first.size(), requests.keys[index].size() - 1);

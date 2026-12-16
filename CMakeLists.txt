@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # std::string/std::function cross the boundary, so both sides must use one libc++.
 set(ANDROID_STL c++_shared CACHE STRING "Android STL" FORCE)
 
-project(CaramelOREUI VERSION 1.7.0 LANGUAGES C CXX)
+project(CaramelOREUI VERSION 1.9.0 LANGUAGES C CXX)
 
 option(CARAMEL_BUILD_TESTS "Build host unit tests" ON)
 option(CARAMEL_BUILD_PREVIEW "Build the SVG UI preview tool (host only)" ON)
