@@ -49,6 +49,10 @@ public:
     /// Called from the detour once the engine has built its switch map.
     void onOreUiInitialised(void* oreUi);
 
+    /// Rolling, budgeted heap scan for live `*ScreenController` objects. Called
+    /// once per frame; it never reads more than a few MiB per call.
+    void sampleHeap();
+
     /// The screen the engine most recently asked OreUI to show, or `None`.
     ///
     /// Every replaced gate returns false *and* records which screen asked, so

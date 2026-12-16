@@ -11,6 +11,8 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include "core/Image.h"
 #include "core/Log.h"
@@ -162,6 +164,47 @@ OreUiRemover& OreUiRemover::instance() {
 }
 
 namespace {
+
+// 1.26.60 has no screen map to clear: the entry-point classes are dead code and
+// the UI is a router plus 189 `*ScreenController` classes. The only honest way
+// to learn what a build opens is to watch the heap for live controllers and read
+// the type name behind their vptr.
+struct HeapWatch {
+    std::vector<mem::MapEntry> regions;
+    std::unordered_set<std::string> seen;
+    std::size_t index{};
+    std::uintptr_t cursor{};
+    int passes{};
+    bool ready{};
+};
+
+HeapWatch g_watch;
+
+std::string typeNameAt(std::uintptr_t object) {
+    std::uintptr_t typeInfo = 0;
+    if (!mem::read(object + sizeof(std::uintptr_t), &typeInfo, sizeof(typeInfo)) ||
+        typeInfo == 0) {
+        return {};
+    }
+    std::uintptr_t name = 0;
+    if (!mem::read(typeInfo + sizeof(std::uintptr_t), &name, sizeof(name)) || name == 0) {
+        return {};
+    }
+    char buffer[128]{};
+    if (!mem::read(name, buffer, sizeof(buffer) - 1)) {
+        return {};
+    }
+    std::string text(buffer);
+    // Mangled names are length-prefixed: "25MinecraftScreenController".
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] >= '0' && text[i] <= '9') {
+            continue;
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
 
 /// The pinned table lists every `OreUI::EntryPoints::*` class for a build. The
 /// function that registers them references several of those vtables, so ranking
@@ -422,7 +465,15 @@ bool OreUiRemover::install(const Policy& policy) {
     }
 
     report_.state = RemovalState::Degraded;
-    if (!lastRefusal.empty()) {
+    if (engine.build().pinned) {
+        // The table matched and the entry points verified, and nothing in the
+        // image references them: this build has no screen map to clear. OreUI is
+        // a router over the `*ScreenController` classes, so removal has to move
+        // to that layer instead of hunting for a builder that does not exist.
+        report_.reason =
+            "1.26.60 has no OreUI screen map (entry points verified, none referenced); "
+            "screens are router-driven";
+    } else if (!lastRefusal.empty()) {
         report_.reason = "hook refused: " + lastRefusal;
     } else if (!discovery.reason.empty()) {
         report_.reason = "screen-map builder not found: " + discovery.reason;
@@ -471,6 +522,63 @@ void OreUiRemover::onOreUiInitialised(void* oreUi) {
     report_.applied = true;
     log::infof(kTag, "OreUI switch map rewritten: ", applied.entriesRemoved, "/", seen,
                " screens removed");
+}
+
+void OreUiRemover::sampleHeap() {
+    auto& engine = game::Engine::instance();
+    if (!engine.attached() || g_watch.passes >= 2) {
+        return;
+    }
+    if (!g_watch.ready) {
+        for (const auto& entry : mem::maps()) {
+            if (entry.readable && entry.writable && entry.path.empty() &&
+                entry.end - entry.start <= (256U << 20)) {
+                g_watch.regions.push_back(entry);
+            }
+        }
+        g_watch.ready = true;
+        log::infof(kTag, "watching ", g_watch.regions.size(),
+                   " heap regions for live screen controllers");
+    }
+    const auto target = engine.build().base + 0x139b2ec0;  // MinecraftScreenController
+    std::size_t budget = 24U << 20;
+    std::vector<std::uintptr_t> words(4096);
+    while (budget > 0 && g_watch.passes < 2) {
+        if (g_watch.index >= g_watch.regions.size()) {
+            g_watch.index = 0;
+            g_watch.cursor = 0;
+            ++g_watch.passes;
+            continue;
+        }
+        const auto& region = g_watch.regions[g_watch.index];
+        const auto at = g_watch.cursor == 0 ? region.start : g_watch.cursor;
+        if (at >= region.end) {
+            ++g_watch.index;
+            g_watch.cursor = 0;
+            continue;
+        }
+        const std::size_t bytes = std::min<std::size_t>(
+            {budget, words.size() * sizeof(std::uintptr_t),
+             static_cast<std::size_t>(region.end - at)});
+        if (!mem::read(at, words.data(), bytes)) {
+            ++g_watch.index;
+            g_watch.cursor = 0;
+            continue;
+        }
+        for (std::size_t i = 0; i < bytes / sizeof(std::uintptr_t); ++i) {
+            if (words[i] != target) {
+                continue;
+            }
+            const auto object = at + i * sizeof(std::uintptr_t);
+            const std::string name = typeNameAt(object);
+            if (name.empty() || !g_watch.seen.insert(name).second) {
+                continue;
+            }
+            log::infof(kTag, "live screen controller: ", name, " at ", strings::hex(object));
+        }
+        budget -= bytes;
+        g_watch.cursor = at + bytes;
+    }
 }
 
 RemovalReport OreUiRemover::applyToConfigs(void* oreUiPtr, const Policy& policy,

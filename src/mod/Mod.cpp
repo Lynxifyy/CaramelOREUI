@@ -34,7 +34,7 @@ namespace caramel {
 namespace {
 
 constexpr std::string_view kTag = "mod";
-constexpr std::string_view kVersion = "1.6.0";
+constexpr std::string_view kVersion = "1.7.0";
 constexpr float kReferenceShortSide = 720.0F;
 /// How long the startup panel stays up. It is the only channel that survives a
 /// device where the log cannot be read, so it is drawn before the UI exists.
@@ -255,6 +255,9 @@ void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
     if (!frameSeen_) {
         frameSeen_ = true;
         log::infof(kTag, "render seam live: ", frame.viewportWidth, "x", frame.viewportHeight);
+    }
+    if (enabled_) {
+        oreui::OreUiRemover::instance().sampleHeap();
     }
     if (const auto requested = oreui::OreUiRemover::takeRequestedScreen();
         enabled_ && requested != oreui::ScreenId::None) {

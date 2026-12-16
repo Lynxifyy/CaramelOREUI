@@ -51,6 +51,19 @@ it touches at least six. Before any of that the table is checked against the
 running library: every vtable slot must point into the module's own code. A
 build id match plus that check is the only combination allowed to patch.
 
+### 1.26.60 has no screen map
+
+The pinned table verifies 41/41 entry-point vtables on 1.26.60, and nothing in
+the image references any of them: no code, no data, no GOT slot. Those classes
+are dead code in this build. OreUI here is a router (`OreUI::RouterLocation`,
+`OreUI::RouterAction`) over 189 `*ScreenController` classes with 54-slot vtables,
+and the screens themselves are described by JSON, not by a C++ map.
+
+So there is nothing to clear. The mod watches the heap instead, once per frame
+with a small read budget, and logs every live `*ScreenController` by its type
+name. That is the list of screens this build actually opens, and the hook point
+for filtering them.
+
 ### When the scan finds no OreUI screen names
 
 1.26.60 has no `OreUI::EntryPoints::` literals, so the discovery pass has nothing
