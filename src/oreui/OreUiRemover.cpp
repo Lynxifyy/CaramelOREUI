@@ -215,7 +215,53 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
     }
     log::infof(kTag, "pinned table verified: ", verified, "/", targets.size(), " entry points");
     if (verified * 4 < targets.size() * 3) {
+        const auto& module = engine.module();
         log::warnf(kTag, "pinned table does not match this library; not hooking");
+        log::infof(kTag, "module ", strings::hex(module.base), " to ", strings::hex(module.end),
+                   " (", (module.end - module.base) >> 20, " MB), ", module.regions.size(),
+                   " regions");
+        std::size_t shown = 0;
+        for (const auto& region : module.regions) {
+            if (shown++ >= 14) {
+                break;
+            }
+            const char perms[4] = {region.readable ? 'r' : '-', region.writable ? 'w' : '-',
+                                   region.executable ? 'x' : '-', '\0'};
+            log::infof(kTag, "  ", strings::hex(region.start), " +",
+                       (region.end - region.start) >> 10, " KiB ", perms);
+        }
+        const auto first = targets.begin();
+        std::uintptr_t words[4]{};
+        const bool read = mem::read(first->first, words, sizeof(words));
+        std::size_t code = 0;
+        for (const auto word : words) {
+            code += inCode(word) ? 1 : 0;
+        }
+        log::infof(kTag, "probe ", first->second, " at ", strings::hex(first->first),
+                   " readable=", read ? 1 : 0, " words=", strings::hex(words[0]), " ",
+                   strings::hex(words[1]), " ", strings::hex(words[2]), " ",
+                   strings::hex(words[3]), " inCode=", code);
+        // If the table is off by a constant, one of these lands on the vtable.
+        for (const std::intptr_t delta : {std::intptr_t(-0x10000), std::intptr_t(-0x8000),
+                                          std::intptr_t(-0x4000), std::intptr_t(-0x2000),
+                                          std::intptr_t(-0x1000), std::intptr_t(0x1000),
+                                          std::intptr_t(0x2000), std::intptr_t(0x4000),
+                                          std::intptr_t(0x8000), std::intptr_t(0x10000)}) {
+            std::uintptr_t candidate[4]{};
+            const auto address = static_cast<std::uintptr_t>(
+                static_cast<std::intptr_t>(first->first) + delta);
+            if (!mem::read(address, candidate, sizeof(candidate))) {
+                continue;
+            }
+            std::size_t hits = 0;
+            for (const auto word : candidate) {
+                hits += inCode(word) ? 1 : 0;
+            }
+            if (hits >= 2) {
+                log::infof(kTag, "  vtable found at delta ", delta, ": ", strings::hex(address),
+                           " (", hits, "/4 slots in code)");
+            }
+        }
         return std::nullopt;
     }
 
@@ -253,9 +299,26 @@ bool OreUiRemover::install(const Policy& policy) {
         return false;
     }
 
-    // Discovery first: it follows the screen-name literals the map builder
-    // registers, which survive a rebuild that changes every prologue. The
-    // patterns below are kept as a fallback for images the scan cannot read.
+    // Pinned builds know where the entry-point vtables are, and the function
+    // that registers them has to name each one. That is exact and it is cheap,
+    // so it runs before the string scan, which costs seconds on a 300 MB image.
+    if (const auto candidate = locateByKnownVtables(engine); candidate.has_value()) {
+        void* detour = reinterpret_cast<void*>(&oreUiInitDetour);
+        if (hook_.install(reinterpret_cast<void*>(candidate->start), detour, &original_)) {
+            g_original = original_;
+            report_.state = RemovalState::Active;
+            report_.mechanism = "entry-point-vtables";
+            report_.reason = "OreUI builder found by the entry-point vtables it registers";
+            log::infof(kTag, "OreUI builder hook installed at ", strings::hex(candidate->start),
+                       " (", candidate->matches, " entry points: ", candidate->sample, ")");
+            return true;
+        }
+        log::warnf(kTag, "vtable candidate ", strings::hex(candidate->start), " refused: ",
+                   hook_.refusal());
+    }
+
+    // Discovery next: it follows the screen-name literals the map builder
+    // registers, which survive a rebuild that changes every prologue.
     const image::MappedReader reader;
     const auto scanStart = std::chrono::steady_clock::now();
     const Discovery discovery = discoverOreUiInit(reader, engine.imageRanges());
@@ -278,25 +341,6 @@ bool OreUiRemover::install(const Policy& policy) {
     }
 
     std::string lastRefusal;
-
-    // Pinned builds know where the entry-point vtables are, and a builder that
-    // registers them has to name each one. That is a stronger signal than any
-    // string and it cannot go stale the way a byte pattern does.
-    if (const auto candidate = locateByKnownVtables(engine); candidate.has_value()) {
-        void* detour = reinterpret_cast<void*>(&oreUiInitDetour);
-        if (hook_.install(reinterpret_cast<void*>(candidate->start), detour, &original_)) {
-            g_original = original_;
-            report_.state = RemovalState::Active;
-            report_.mechanism = "entry-point-vtables";
-            report_.reason = "OreUI builder found by the entry-point vtables it registers";
-            log::infof(kTag, "OreUI builder hook installed at ", strings::hex(candidate->start),
-                       " (", candidate->matches, " entry points: ", candidate->sample, ")");
-            return true;
-        }
-        lastRefusal = hook_.refusal();
-        log::warnf(kTag, "vtable candidate ", strings::hex(candidate->start), " refused: ",
-                   lastRefusal);
-    }
 
     for (const auto& hit : discovery.hits) {
         if (hit.keys < kMinDiscoveredKeys) {

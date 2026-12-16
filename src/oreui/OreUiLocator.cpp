@@ -90,7 +90,18 @@ bool looksLikeName(std::string_view text) {
             return false;
         }
     }
-    return letters >= 3;
+    // A run of lowercase letters is what separates a name from the printable
+    // bytes of an address; pointer tables produced things like "X.YDu".
+    std::size_t run = 0;
+    std::size_t longest = 0;
+    for (const char c : text) {
+        if (c >= 'a' && c <= 'z') {
+            longest = std::max(longest, ++run);
+        } else {
+            run = 0;
+        }
+    }
+    return letters >= 3 && longest >= 3;
 }
 
 bool isPrintable(const std::string& text) {
