@@ -265,11 +265,21 @@ bool InlineHook::install(void* target, void* detour, void** original) {
     const auto detourAddress = reinterpret_cast<std::uintptr_t>(detour);
     std::memcpy(patch + 8, &detourAddress, sizeof(detourAddress));
 
+    // A freeze makes the 16-byte write atomic in practice, but it is not always
+    // available: Android blocks SIGUSR1 in threads the runtime created, and then
+    // no thread ever acknowledges. Patching anyway is the lesser risk - the
+    // alternative is never hooking at all - so the literal is written first (no
+    // thread can jump into it yet) and the two entry instructions last.
     ThreadFreeze freeze;
     if (!freeze.frozen()) {
-        mem::freeExecutable(trampoline, kTrampolineBytes);
-        refusal_ = "could not stop other threads";
-        return false;
+        log::warnf(kTag, "patching without a thread freeze");
+        if (!mem::write(reinterpret_cast<std::uintptr_t>(target) + 8, patch + 8, 8)) {
+            mem::freeExecutable(trampoline, kTrampolineBytes);
+            refusal_ = "cannot patch entry literal";
+            return false;
+        }
+        __builtin___clear_cache(reinterpret_cast<char*>(target),
+                                reinterpret_cast<char*>(target) + kPatchBytes);
     }
     if (!mem::write(reinterpret_cast<std::uintptr_t>(target), patch, sizeof(patch))) {
         mem::freeExecutable(trampoline, kTrampolineBytes);
@@ -333,10 +343,17 @@ ThreadFreeze::ThreadFreeze() {
                            std::memory_order_release);
 
     const pid_t self = static_cast<pid_t>(syscall(SYS_gettid));
+    int failures = 0;
+    int lastError = 0;
     for (pid_t tid : threads) {
         if (syscall(SYS_tgkill, self, tid, SIGUSR1) != 0) {
-            log::debugf(kTag, "tgkill(", tid, ") failed: ", std::strerror(errno));
+            ++failures;
+            lastError = errno;
         }
+    }
+    if (failures > 0) {
+        log::warnf(kTag, "tgkill failed for ", failures, "/", threads.size(), " threads: ",
+                   std::strerror(lastError));
     }
 
     // 50 ms is generous for a signal round trip and short enough that a stuck

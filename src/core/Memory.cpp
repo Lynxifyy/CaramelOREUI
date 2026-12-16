@@ -209,6 +209,19 @@ std::optional<Module> findModuleByPhdr(std::string_view basename) {
     return module;
 }
 
+bool readable(std::uintptr_t address, std::size_t size) {
+    if (address == 0 || size == 0) {
+        return false;
+    }
+    const auto end = address + size;
+    for (const auto& entry : maps()) {
+        if (entry.readable && address >= entry.start && end <= entry.end) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string processName() {
     std::ifstream input("/proc/self/cmdline");
     if (!input.is_open()) {

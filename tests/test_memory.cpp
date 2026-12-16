@@ -51,3 +51,11 @@ TEST(MapsLineAcceptsEveryAddressWidth) {
         }
     }
 }
+
+TEST(ReadableChecksTheMappingThatHoldsTheRange) {
+    int value = 0;
+    const auto address = reinterpret_cast<std::uintptr_t>(&value);
+    CHECK(caramel::mem::readable(address, sizeof(value)));
+    CHECK(!caramel::mem::readable(0, sizeof(value)));
+    CHECK(!caramel::mem::readable(address, static_cast<std::size_t>(-1) / 2));
+}

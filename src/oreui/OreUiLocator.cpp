@@ -234,7 +234,112 @@ std::vector<std::pair<std::uintptr_t, std::uintptr_t>> scanReferences(
     return references;
 }
 
+/// Every printable literal of 4..64 bytes in the read-only ranges, by address.
+/// Paths and format strings are skipped: a screen name is neither.
+std::unordered_map<std::uintptr_t, std::string> collectLiterals(
+    const image::Reader& reader, const std::vector<image::Range>& ranges, std::size_t limit) {
+    std::unordered_map<std::uintptr_t, std::string> literals;
+    std::vector<std::uint8_t> buffer(kChunk + 64);
+    for (const auto& range : ranges) {
+        if (range.executable) {
+            continue;
+        }
+        std::size_t cursor = 0;
+        while (cursor < range.size && literals.size() < limit) {
+            const std::size_t length = std::min(buffer.size(), range.size - cursor);
+            if (!reader.read(range.start + cursor, buffer.data(), length)) {
+                break;
+            }
+            std::size_t index = 0;
+            while (index < length) {
+                const auto byte = buffer[index];
+                if (byte < 0x20 || byte > 0x7E) {
+                    ++index;
+                    continue;
+                }
+                std::size_t run = index;
+                while (run < length && buffer[run] >= 0x20 && buffer[run] <= 0x7E) {
+                    ++run;
+                }
+                const std::size_t size = run - index;
+                const bool terminated = run < length && buffer[run] == 0;
+                if (terminated && size >= 4 && size <= 64 && buffer[index] != '/' &&
+                    literals.size() < limit) {
+                    std::string text(reinterpret_cast<const char*>(buffer.data() + index), size);
+                    if (text.find('%') == std::string::npos) {
+                        literals.emplace(range.start + cursor + index, std::move(text));
+                    }
+                }
+                index = run + 1;
+            }
+            if (length < buffer.size()) {
+                break;
+            }
+            cursor += length - 64;
+        }
+    }
+    return literals;
+}
+
 }  // namespace
+
+std::vector<FunctionHit> rankByStringFanout(const image::Reader& reader,
+                                            const std::vector<image::Range>& ranges,
+                                            std::size_t limit) {
+    const auto literals = collectLiterals(reader, ranges, 400000);
+    if (literals.empty()) {
+        return {};
+    }
+    const auto references = scanReferences(reader, ranges, literals);
+    if (references.empty()) {
+        return {};
+    }
+    const auto starts = functionStarts(reader, ranges);
+
+    struct Bucket {
+        std::unordered_set<std::uintptr_t> literals;
+        std::vector<std::string> samples;
+    };
+    std::unordered_map<std::uintptr_t, Bucket> buckets;
+    for (const auto& [pc, target] : references) {
+        const auto it = std::upper_bound(starts.begin(), starts.end(), pc);
+        if (it == starts.begin()) {
+            continue;
+        }
+        const std::uintptr_t start = *(it - 1);
+        auto& bucket = buckets[start];
+        if (bucket.literals.insert(target).second && bucket.samples.size() < 6) {
+            const auto found = literals.find(target);
+            if (found != literals.end()) {
+                bucket.samples.push_back(found->second);
+            }
+        }
+    }
+
+    std::vector<FunctionHit> ranked;
+    ranked.reserve(buckets.size());
+    for (auto& [start, bucket] : buckets) {
+        FunctionHit hit;
+        hit.start = start;
+        hit.keys = bucket.literals.size();
+        std::string sample;
+        for (const auto& text : bucket.samples) {
+            if (!sample.empty()) {
+                sample += ", ";
+            }
+            sample += text;
+        }
+        hit.sample = std::move(sample);
+        ranked.push_back(std::move(hit));
+    }
+    std::sort(ranked.begin(), ranked.end(), [](const FunctionHit& a, const FunctionHit& b) {
+        return a.keys > b.keys;
+    });
+    if (ranked.size() > limit) {
+        ranked.resize(limit);
+    }
+    return ranked;
+}
 
 std::uintptr_t enclosingFunction(const image::Reader& reader,
                                  const std::vector<image::Range>& ranges,
@@ -275,6 +380,7 @@ Discovery discoverOreUiInit(const image::Reader& reader, const std::vector<image
     }
     if (keys.empty()) {
         discovery.reason = "no OreUI screen names in the image";
+        discovery.fanout = rankByStringFanout(reader, ranges, 5);
         return discovery;
     }
     discovery.references = references.size();

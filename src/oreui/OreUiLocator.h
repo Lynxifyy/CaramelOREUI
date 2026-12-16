@@ -25,12 +25,22 @@ struct Discovery {
     std::size_t functions{};    ///< functions those sites live in
     std::vector<FunctionHit> hits;  ///< most keys first
     std::string reason;             ///< set when nothing was found
+    /// When no key prefix matches, the functions that name the most distinct
+    /// short literals. The screen-map builder tops this list in every build, so
+    /// a release that renames its keys can still be identified from the log.
+    std::vector<FunctionHit> fanout;
 };
 
 /// Finds the OreUI screen-map builder without a byte pattern from any one build:
 /// it follows the screen-name literals the function registers. Mangled names,
 /// prologues and offsets all change between releases; those strings do not.
 Discovery discoverOreUiInit(const image::Reader& reader, const std::vector<image::Range>& ranges);
+
+/// Ranks functions by how many distinct short literals they reference. Used only
+/// to explain a failed discovery in the log.
+std::vector<FunctionHit> rankByStringFanout(const image::Reader& reader,
+                                            const std::vector<image::Range>& ranges,
+                                            std::size_t limit);
 
 /// Address of the function containing @p address, or 0 when the image has no
 /// recognisable prologue before it. Exposed so the walk can be tested directly.

@@ -41,6 +41,10 @@ std::optional<Module> findModule(std::string_view basename);
 /// cache file), which is exactly when the maps walk comes back empty.
 std::optional<Module> findModuleByPhdr(std::string_view basename);
 
+/// Whether [address, address + size) lies in a readable mapping. Used before
+/// dereferencing a pointer handed over by code that may not be what we think.
+bool readable(std::uintptr_t address, std::size_t size);
+
 /// Whether a `/proc/self/maps` path names @p basename. Libraries are mapped
 /// under names that are not their file name: `/memfd:libminecraftpe.so`,
 /// `base.apk!/lib/arm64-v8a/libminecraftpe.so`, a deleted cache copy. Public so

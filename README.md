@@ -42,6 +42,19 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
    `pl::render::RegisterRenderCallback`, fed by a backend-agnostic `Canvas`
    interface. Touch and key events are consumed while the overlay is up.
 
+### When the scan finds no OreUI screen names
+
+1.26.60 has no `OreUI::EntryPoints::` literals, so the discovery pass has nothing
+to follow and the log lists `fanout` candidates instead: the functions that name
+the most distinct short literals, with samples. The screen-map builder is always
+first there — it is the only function that names dozens of screens.
+
+### When the hook says "could not stop other threads"
+
+Android blocks `SIGUSR1` in threads the runtime created, so the freeze never
+acknowledges. The patch is still applied, literal first and entry last, and the
+log says `patching without a thread freeze`.
+
 ### When it says "game library not attached"
 
 `mem::parseMapsLine` read the end address as a fixed eight hex digits, which is

@@ -11,6 +11,7 @@
 
 #include "core/Image.h"
 #include "core/Log.h"
+#include "core/Memory.h"
 #include "core/Strings.h"
 #include "game/Engine.h"
 #include "oreui/OreUiConfigModel.h"
@@ -77,7 +78,11 @@ void oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void* 
     if (original != nullptr) {
         original(oreUi, a2, a3, a4, a5, a6);
     }
-    OreUiRemover::instance().onOreUiInitialised(oreUi);
+    // The hook can come from a pattern, so the argument is not proven to be a
+    // map: a misidentified function must not be dereferenced.
+    if (oreUi != nullptr && mem::readable(reinterpret_cast<std::uintptr_t>(oreUi), 4 * sizeof(void*))) {
+        OreUiRemover::instance().onOreUiInitialised(oreUi);
+    }
 }
 
 /// A misidentified object must never be iterated. These are cheap sanity checks
@@ -179,6 +184,10 @@ bool OreUiRemover::install(const Policy& policy) {
     log::infof(kTag, "scan (", scanMs, " ms): ", discovery.strings, " OreUI screen names, ",
                discovery.references, " code references, ", discovery.functions, " functions",
                discovery.reason.empty() ? std::string() : " (" + discovery.reason + ")");
+    for (const auto& hit : discovery.fanout) {
+        log::infof(kTag, "fanout ", strings::hex(hit.start), ": ", hit.keys,
+                   " literals - ", hit.sample);
+    }
     for (const auto& hit : discovery.hits) {
         log::debugf(kTag, "  candidate ", strings::hex(hit.start), " names=", hit.keys, " ",
                     hit.sample);
@@ -205,7 +214,8 @@ bool OreUiRemover::install(const Policy& policy) {
                    lastRefusal);
     }
 
-    for (const auto& pattern : kInitPatterns) {
+    for (std::size_t index = 0; index < std::size(kInitPatterns); ++index) {
+        const auto& pattern = kInitPatterns[index];
         const auto address = engine.resolveSignature(pattern.signature);
         if (!address) {
             continue;
@@ -220,8 +230,8 @@ bool OreUiRemover::install(const Policy& policy) {
             return true;
         }
         lastRefusal = hook_.refusal();
-        log::warnf(kTag, "pattern matched at ", strings::hex(*address), " but hook refused: ",
-                   lastRefusal);
+        log::warnf(kTag, "pattern ", index, " matched at ", strings::hex(*address),
+                   " but hook refused: ", lastRefusal);
     }
 
     report_.state = RemovalState::Degraded;
