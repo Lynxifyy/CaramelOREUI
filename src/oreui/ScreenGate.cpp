@@ -109,6 +109,21 @@ Decision ScreenGate::decide(std::string_view className) const {
     return decision;
 }
 
+bool ScreenGate::keepConfigEntry(std::string_view key, const Policy& policy) {
+    if (key.empty()) {
+        return true;  // an unreadable key is never a licence to disable something
+    }
+    for (const auto& keep : policy.keep) {
+        if (!keep.empty() && key.find(keep) != std::string_view::npos) {
+            return true;
+        }
+    }
+    if (isGameplayOverlay(key)) {
+        return !policy.removeGameplayOverlays;
+    }
+    return !policy.removeMenus;
+}
+
 std::string_view ScreenGate::idName(ScreenId id) {
     switch (id) {
         case ScreenId::None: return "none";

@@ -1,6 +1,8 @@
 #include <string>
 
 #include "harness.h"
+#include "oreui/OreUiConfigModel.h"
+#include "oreui/OreUiRemover.h"
 #include "oreui/ScreenGate.h"
 
 using namespace caramel::oreui;
@@ -90,4 +92,51 @@ TEST(GateScreenIdsHaveNames) {
         CHECK(!ScreenGate::idName(id).empty());
     }
     CHECK_EQ(std::string(ScreenGate::idName(ScreenId::Diagnostics)), std::string("diagnostics"));
+}
+
+TEST(GateKeepsGameplayOverlayConfigKeys) {
+    Policy policy;
+    CHECK(ScreenGate::keepConfigEntry("PlayScreen", policy) == false);
+    CHECK(ScreenGate::keepConfigEntry("GameChat", policy) == true);
+    CHECK(ScreenGate::keepConfigEntry("DeathScreen", policy) == true);
+    CHECK(ScreenGate::keepConfigEntry("", policy) == true);
+    policy.removeGameplayOverlays = true;
+    CHECK(ScreenGate::keepConfigEntry("GameChat", policy) == false);
+    policy.keep = {"Play"};
+    CHECK(ScreenGate::keepConfigEntry("PlayScreen", policy) == true);
+    policy.removeMenus = false;
+    CHECK(ScreenGate::keepConfigEntry("Settings", policy) == true);
+}
+
+TEST(RemoverRewritesOnlyRemovedGates) {
+    abi::OreUi oreUi;
+    oreUi.configs["PlayScreen"].gateA = [] { return true; };
+    oreUi.configs["PlayScreen"].gateB = [] { return true; };
+    oreUi.configs["GameChat"].gateA = [] { return true; };
+    oreUi.configs["Settings"].gateA = [] { return true; };
+
+    Policy policy;
+    std::size_t seen = 0;
+    const auto report = OreUiRemover::applyToConfigs(&oreUi, policy, &seen);
+    CHECK(report.applied);
+    CHECK_EQ(seen, std::size_t{3});
+    CHECK_EQ(report.entriesRemoved, std::size_t{2});
+    CHECK(!oreUi.configs["PlayScreen"].gateA());
+    CHECK(!oreUi.configs["PlayScreen"].gateB());
+    CHECK(!oreUi.configs["Settings"].gateA());
+    CHECK(oreUi.configs["GameChat"].gateA());  // overlay untouched
+}
+
+TEST(RemoverRefusesImplausibleMaps) {
+    abi::OreUi empty;
+    std::size_t seen = 0;
+    const auto report = OreUiRemover::applyToConfigs(&empty, Policy{}, &seen);
+    CHECK(!report.applied);
+    CHECK(!report.reason.empty());
+
+    abi::OreUi garbage;
+    garbage.configs[std::string(200, 'x')].gateA = [] { return true; };
+    const auto refused = OreUiRemover::applyToConfigs(&garbage, Policy{}, &seen);
+    CHECK(!refused.applied);
+    CHECK(OreUiRemover::applyToConfigs(nullptr, Policy{}, &seen).applied == false);
 }

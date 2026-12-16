@@ -61,6 +61,11 @@ public:
     static ScreenId classify(std::string_view className);
     static std::string_view idName(ScreenId id);
 
+    /// Same decision as `decide`, but for the plain screen names used as keys in
+    /// OreUI's own switch map ("PlayScreen", "GameMenu", ...). Returns true when
+    /// the entry must keep its original behaviour.
+    static bool keepConfigEntry(std::string_view key, const Policy& policy);
+
 private:
     Policy policy_{};
 };
