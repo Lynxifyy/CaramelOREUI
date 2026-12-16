@@ -15,7 +15,7 @@ enum class Level : std::uint8_t { Trace = 0, Debug, Info, Warn, Error };
 /// When @p file is empty only the in-memory ring buffer and logcat are used.
 void init(std::string_view appName, const std::filesystem::path& file = {});
 
-/// Writes the same lines to a second file. Used to put the log somewhere the
+/// Writes the same lines to an additional file; may be called more than once. Used to put the log somewhere the
 /// player can reach without root (`Android/data/<package>/files`), because the
 /// mod's own data directory lives under `/data/data` and needs a file manager
 /// with root to read.

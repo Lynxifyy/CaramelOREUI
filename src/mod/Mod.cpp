@@ -4,6 +4,7 @@
 // the input bridge and the hooks handed to CaramelUI. The UI itself (src/ui) and
 // the OreUI removal (src/oreui) know nothing about the host.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -32,12 +33,17 @@ namespace caramel {
 namespace {
 
 constexpr std::string_view kTag = "mod";
+constexpr std::string_view kVersion = "1.2.1";
 constexpr float kReferenceShortSide = 720.0F;
+/// How long the startup panel stays up. It is the only channel that survives a
+/// device where the log cannot be read, so it is drawn before the UI exists.
+constexpr float kBannerSeconds = 10.0F;
 
 /// The client keeps mods under `/data/data/<package>/…`, which no file manager
-/// can read. The same package's external files directory can be read over MTP
-/// and by most file managers, so the log is mirrored there.
-std::filesystem::path mirrorPathFor(const std::filesystem::path& dataDirectory) {
+/// can read. `Android/media` is the one external location a file manager or MTP
+/// can open without root, so the log is mirrored there; `Android/data` is kept as
+/// a second copy for clients that already use it for their own files.
+std::vector<std::filesystem::path> mirrorPathsFor(const std::filesystem::path& dataDirectory) {
     const std::string text = dataDirectory.generic_string();
     constexpr std::string_view prefix = "/data/data/";
     if (text.compare(0, prefix.size(), prefix) != 0) {
@@ -51,7 +57,8 @@ std::filesystem::path mirrorPathFor(const std::filesystem::path& dataDirectory) 
     if (package.empty()) {
         return {};
     }
-    return "/sdcard/Android/data/" + package + "/files/CaramelOREUI/caramel.log";
+    return {"/storage/emulated/0/Android/media/" + package + "/CaramelOREUI/caramel.log",
+            "/sdcard/Android/data/" + package + "/files/CaramelOREUI/caramel.log"};
 }
 
 oreui::Policy policyFrom(const config::Settings& settings) {
@@ -80,12 +87,16 @@ public:
 private:
     void onFrame(const pl::render::RenderContext& frame);
     bool onTouch(const pl::input::TouchEvent& event);
+    /// Three fingers on the screen open CaramelUI. It is the way in when the
+    /// removal is degraded and no OreUI gate ever asks for a screen.
+    bool trackFingers(const pl::input::TouchEvent& event);
     bool onKey(const pl::input::KeyEvent& event);
     bool onText(const pl::input::TextInputEvent& event);
 
     void attachToHost();
     void showScreen(oreui::ScreenId screen);
     void applySettings();
+    void drawBanner(ui::Canvas& canvas);
 
     static CaramelMod*& slot();
     static CaramelMod* instance() { return slot(); }
@@ -99,6 +110,9 @@ private:
     bool frameSeen_{false};
     double lastFrameTime_{0.0};
     float uiScale_{1.0F};
+    float bannerSeconds_{kBannerSeconds};
+    std::array<int, 8> fingers_{};
+    std::size_t fingerCount_{0};
 };
 
 CaramelMod*& CaramelMod::slot() {
@@ -115,7 +129,9 @@ bool CaramelMod::load(pl::mod::ModContext& context) {
     std::filesystem::create_directories(dataDirectory_, ec);
 
     log::init("CaramelOREUI", dataDirectory_ / "caramel.log");
-    log::mirrorTo(mirrorPathFor(dataDirectory_));
+    for (const auto& mirror : mirrorPathsFor(dataDirectory_)) {
+        log::mirrorTo(mirror);
+    }
     log::info(kTag, "loading CaramelOREUI");
 
     config::Validation validation;
@@ -224,7 +240,9 @@ void CaramelMod::hide() {
 }
 
 void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
-    if (!enabled_) {
+    // The banner is drawn even when the loader never enabled the mod: it is the
+    // only way to tell a dead render seam from a mod that was loaded and ignored.
+    if (!enabled_ && bannerSeconds_ <= 0.0F) {
         return;
     }
     if (!frameSeen_) {
@@ -232,7 +250,7 @@ void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
         log::infof(kTag, "render seam live: ", frame.viewportWidth, "x", frame.viewportHeight);
     }
     if (const auto requested = oreui::OreUiRemover::takeRequestedScreen();
-        requested != oreui::ScreenId::None) {
+        enabled_ && requested != oreui::ScreenId::None) {
         showScreen(requested);
     }
 
@@ -244,7 +262,8 @@ void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
                          : 1.0F / 60.0F;
     lastFrameTime_ = now;
 
-    if (!visible_) {
+    const bool banner = bannerSeconds_ > 0.0F;
+    if (!visible_ && !banner) {
         return;
     }
     if (!host_.ready()) {
@@ -267,16 +286,51 @@ void CaramelMod::onFrame(const pl::render::RenderContext& frame) {
     const float shortSide = std::min(width, height);
     uiScale_ = std::clamp(shortSide / kReferenceShortSide, 0.75F, 2.5F) * settings_.uiScale;
 
-    host_.frame(width / uiScale_, height / uiScale_, dt, [dt](ui::Canvas& canvas) {
-        ui::App::instance().frame(canvas, dt);
+    host_.frame(width / uiScale_, height / uiScale_, dt, [this, dt](ui::Canvas& canvas) {
+        if (visible_) {
+            ui::App::instance().frame(canvas, dt);
+        }
+        if (bannerSeconds_ > 0.0F) {
+            drawBanner(canvas);
+            bannerSeconds_ -= dt;
+        }
     });
 
-    if (ui::App::instance().takeCloseRequest()) {
+    if (visible_ && ui::App::instance().takeCloseRequest()) {
         hide();
     }
 }
 
+bool CaramelMod::trackFingers(const pl::input::TouchEvent& event) {
+    const bool down = event.action == 0 || event.action == 5;
+    const bool up = event.action == 1 || event.action == 3 || event.action == 6;
+    if (down) {
+        const bool known = std::find(fingers_.begin(), fingers_.begin() + fingerCount_,
+                                     event.pointerId) != fingers_.begin() + fingerCount_;
+        if (!known && fingerCount_ < fingers_.size()) {
+            fingers_[fingerCount_++] = event.pointerId;
+        }
+    } else if (up) {
+        const auto end = fingers_.begin() + fingerCount_;
+        const auto it = std::find(fingers_.begin(), end, event.pointerId);
+        if (it != end) {
+            *it = *(end - 1);
+            --fingerCount_;
+        }
+    }
+    if (down && fingerCount_ >= 3 && !visible_) {
+        fingerCount_ = 0;
+        log::info(kTag, "three fingers: opening CaramelUI");
+        showScreen(oreui::ScreenId::Home);
+        return true;
+    }
+    return false;
+}
+
 bool CaramelMod::onTouch(const pl::input::TouchEvent& event) {
+    if (enabled_ && !visible_ && trackFingers(event)) {
+        return true;
+    }
     if (!enabled_ || !visible_) {
         return false;
     }
@@ -297,6 +351,44 @@ bool CaramelMod::onTouch(const pl::input::TouchEvent& event) {
     }
     ui.pointer.down = down && !up;
     return true;
+}
+
+void CaramelMod::drawBanner(ui::Canvas& canvas) {
+    const auto& report = oreui::OreUiRemover::instance().report();
+    const ui::Rect bounds = canvas.bounds();
+    const float fade = std::clamp(bannerSeconds_ / 1.5F, 0.0F, 1.0F);
+    const auto tint = [fade](ui::Color color) {
+        color.a *= fade;
+        return color;
+    };
+
+    const float width = std::min(bounds.w - 24.0F, 560.0F);
+    const ui::Rect panel{12.0F, 12.0F, width, 96.0F};
+    canvas.fillRect(panel, tint(ui::rgb(12, 14, 18, 226)), 14.0F);
+    canvas.strokeRect(panel, tint(ui::rgb(74, 222, 128, 200)), 14.0F, 1.0F);
+
+    const bool removed = report.state == oreui::RemovalState::Active;
+    const ui::Color accent = tint(ui::rgb(removed ? 74 : 248, removed ? 222 : 113, removed ? 128 : 113));
+    canvas.text(ui::Rect{panel.x + 16.0F, panel.y + 12.0F, width - 32.0F, 24.0F},
+                std::string("CaramelUI ") + std::string(kVersion) + " - render seam live", accent,
+                17.0F, ui::FontStyle::Bold);
+
+    std::string status;
+    if (!enabled_) {
+        status = "loaded, but the loader never enabled the mod";
+    } else if (removed) {
+        status = "OreUI removed: " + std::to_string(report.entriesRemoved) + "/" +
+                 std::to_string(report.entriesSeen) + " screens (" + report.mechanism + ")";
+    } else {
+        status = "OreUI still active: " +
+                 (report.reason.empty() ? std::string("removal did not run") : report.reason);
+    }
+    canvas.text(ui::Rect{panel.x + 16.0F, panel.y + 38.0F, width - 32.0F, 22.0F}, status,
+                tint(ui::rgb(236, 240, 245)), 14.0F);
+
+    canvas.text(ui::Rect{panel.x + 16.0F, panel.y + 62.0F, width - 32.0F, 22.0F},
+                "log: Android/media/<package>/CaramelOREUI/caramel.log", tint(ui::rgb(150, 158, 170)),
+                12.0F);
 }
 
 bool CaramelMod::onKey(const pl::input::KeyEvent& event) {

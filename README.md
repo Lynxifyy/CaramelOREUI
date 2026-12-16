@@ -46,8 +46,10 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
 
 `caramel.log` sits in the mod's data directory under `/data/data/…`, which needs
 root to read. The same lines are mirrored to
-`/sdcard/Android/data/<minecraft package>/files/CaramelOREUI/caramel.log`, and
-they also go to logcat under the tag `CaramelOREUI`. The removal logs one line
+`/storage/emulated/0/Android/media/<minecraft package>/CaramelOREUI/caramel.log`
+— `Android/media` is the one external place a file manager can open without root
+— and to `/sdcard/Android/data/<package>/files/CaramelOREUI/caramel.log`. They
+also go to logcat under the tag `CaramelOREUI`. The removal logs one line
 per attempt:
 
 ```
@@ -55,6 +57,14 @@ oreui: scan (412 ms): 41 OreUI screen names, 63 code references, 9 functions
 oreui: OreUI init hook installed by discovery at 0x7a1c3d20 (12 screen names)
 oreui: OreUI switch map rewritten: 38/41 screens removed
 ```
+
+On the first frame the mod also draws a panel for ten seconds: green when the
+removal is live, amber with the reason when it is not, and a third line if the
+loader never enabled the mod. If that panel never appears, the render seam is
+dead and the log is the only channel.
+
+Three fingers anywhere on the screen open CaramelUI even when the removal is
+degraded, so the UI can be reached without waiting for an OreUI gate to fire.
 
 If it degrades instead, the line says which step failed — no screen names in the
 image, no code referencing them, the hook refusing the prologue, or the map

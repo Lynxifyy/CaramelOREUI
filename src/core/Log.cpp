@@ -7,6 +7,7 @@
 #include <ctime>
 #include <deque>
 #include <mutex>
+#include <vector>
 #include <utility>
 
 #if defined(__ANDROID__)
@@ -39,9 +40,9 @@ std::FILE*& logFile() {
     return file;
 }
 
-std::FILE*& mirrorFile() {
-    static std::FILE* file = nullptr;
-    return file;
+std::vector<std::FILE*>& mirrorFiles() {
+    static std::vector<std::FILE*> files;
+    return files;
 }
 
 char levelChar(Level level) {
@@ -122,10 +123,7 @@ void mirrorTo(const std::filesystem::path& file) {
         return;
     }
     std::lock_guard<std::mutex> lock(ringMutex());
-    if (auto* previous = mirrorFile(); previous != nullptr) {
-        std::fclose(previous);
-    }
-    mirrorFile() = opened;
+    mirrorFiles().push_back(opened);
     info("log", std::string("mirroring to ") + file.string());
 }
 
@@ -157,7 +155,11 @@ void write(Level level, std::string_view tag, std::string_view message) {
 #endif
 
     std::lock_guard<std::mutex> lock(ringMutex());
-    for (auto* file : {logFile(), mirrorFile()}) {
+    std::vector<std::FILE*> sinks{logFile()};
+    for (auto* file : mirrorFiles()) {
+        sinks.push_back(file);
+    }
+    for (auto* file : sinks) {
         if (file == nullptr) {
             continue;
         }
