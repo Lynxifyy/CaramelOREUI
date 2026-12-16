@@ -23,6 +23,8 @@
 #include <pl/Input.hpp>
 #include <pl/Mod.hpp>
 #include <pl/Render.hpp>
+#else
+#error "CaramelOREUI is a sweetloader mod: point CMake at a sweetloader checkout with -DCARAMEL_SWEETLOADER_DIR=<dir>"
 #endif
 
 namespace caramel {

@@ -2,15 +2,41 @@
 
 namespace caramel::game::offsets {
 
+namespace {
+
+constexpr std::size_t kVersionCount =
+    sizeof(offsets_data::kVersions) / sizeof(offsets_data::kVersions[0]);
+
+}  // namespace
+
 const offsets_data::VersionRecord* forBuildId(std::string_view buildId) {
     if (buildId.empty()) {
         return nullptr;
     }
-    const auto& version = offsets_data::kVersion;
-    if (buildId == version.buildId) {
-        return &version;
+    for (std::size_t i = 0; i < kVersionCount; ++i) {
+        const auto& version = offsets_data::kVersions[i];
+        if (version.buildId != nullptr && buildId == version.buildId) {
+            return &version;
+        }
     }
     return nullptr;
+}
+
+const offsets_data::VersionRecord* byVersion(std::string_view version) {
+    if (version.empty()) {
+        return nullptr;
+    }
+    for (std::size_t i = 0; i < kVersionCount; ++i) {
+        const auto& record = offsets_data::kVersions[i];
+        if (record.version != nullptr && version == record.version) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+const offsets_data::VersionRecord* newest() {
+    return kVersionCount == 0 ? nullptr : &offsets_data::kVersions[0];
 }
 
 const offsets_data::ClassRecord* findClass(const offsets_data::VersionRecord& version,
@@ -38,7 +64,12 @@ const offsets_data::SlotRecord* findSlot(const offsets_data::ClassRecord& record
 }
 
 std::vector<const offsets_data::VersionRecord*> allVersions() {
-    return {&offsets_data::kVersion};
+    std::vector<const offsets_data::VersionRecord*> versions;
+    versions.reserve(kVersionCount);
+    for (std::size_t i = 0; i < kVersionCount; ++i) {
+        versions.push_back(&offsets_data::kVersions[i]);
+    }
+    return versions;
 }
 
 }  // namespace caramel::game::offsets

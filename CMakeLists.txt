@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
+
+# The client APK ships libc++_shared.so and the mod is loaded into that process:
+# std::string/std::function cross the boundary, so both sides must use one libc++.
+set(ANDROID_STL c++_shared CACHE STRING "Android STL" FORCE)
+
 project(CaramelOREUI VERSION 1.1.0 LANGUAGES C CXX)
 
 option(CARAMEL_BUILD_TESTS "Build host unit tests" ON)
@@ -11,6 +16,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Hidden by default: a mod .so must not export ImGui or its own UI internals into
+# a process that already links them. PL_EXPORT marks the one entry point.
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -35,6 +45,16 @@ else()
         GIT_TAG v3.11.3
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(nlohmann_json)
+
+    # sweetloader's headers format through fmt, so the mod needs it too. Pinned
+    # to the same revision sweetloader builds against.
+    FetchContent_Declare(fmt
+        GIT_REPOSITORY https://github.com/fmtlib/fmt.git
+        GIT_TAG 40626af88bd7df9a5fb80be7b25ac85b122d6c21)
+    set(FMT_DOC OFF CACHE BOOL "Disable fmt docs" FORCE)
+    set(FMT_TEST OFF CACHE BOOL "Disable fmt tests" FORCE)
+    set(FMT_INSTALL OFF CACHE BOOL "Disable fmt install rules" FORCE)
+    FetchContent_MakeAvailable(fmt)
 
     # Pinned: CaramelUI is written against this ImGui (the canvas backend uses
     # ImDrawList primitives whose signatures changed in 1.92).
@@ -129,23 +149,25 @@ caramel_set_warnings(caramel_render)
 # ---------------------------------------------------------------------------
 if(ANDROID)
     add_library(carameloreui SHARED src/mod/Mod.cpp)
-    target_link_libraries(carameloreui PRIVATE caramel_render)
+    target_link_libraries(carameloreui PRIVATE caramel_render fmt::fmt)
     target_include_directories(carameloreui PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(carameloreui PRIVATE
         CARAMEL_VERSION="${PROJECT_VERSION}")
-    set_target_properties(carameloreui PROPERTIES
-        OUTPUT_NAME "carameloreui"
-        CXX_VISIBILITY_PRESET hidden
-        VISIBILITY_INLINES_HIDDEN ON)
-    if(CARAMEL_SWEETLOADER_DIR)
-        target_include_directories(carameloreui PRIVATE "${CARAMEL_SWEETLOADER_DIR}/include")
-        target_compile_definitions(carameloreui PRIVATE CARAMEL_WITH_SWEETLOADER=1)
+    set_target_properties(carameloreui PROPERTIES OUTPUT_NAME "carameloreui")
+    if(NOT CARAMEL_SWEETLOADER_DIR OR NOT EXISTS "${CARAMEL_SWEETLOADER_DIR}/include/pl/Mod.hpp")
+        message(FATAL_ERROR
+            "The Android build needs sweetloader's headers.\n"
+            "  git clone --depth 1 https://github.com/ChimeraAnt-DEV/SweetLoader.git sweetloader\n"
+            "  cmake ... -DCARAMEL_SWEETLOADER_DIR=\$PWD/sweetloader")
     endif()
-    target_link_libraries(carameloreui PRIVATE android log EGL GLESv3)
+    target_include_directories(carameloreui PRIVATE "${CARAMEL_SWEETLOADER_DIR}/include")
+    target_link_libraries(carameloreui PRIVATE android log jnigraphics EGL GLESv3)
+    # pl::* lives in the loader executable, not in a library this mod can link
+    # against: the symbols stay undefined and dlopen binds them at load time.
     target_link_options(carameloreui PRIVATE
-        -Wl,--allow-shlib-undefined
+        -Wl,--unresolved-symbols=ignore-all
         -Wl,-z,max-page-size=16384)
     set_target_properties(carameloreui PROPERTIES ANDROID_ARM_MODE arm)
     caramel_set_warnings(carameloreui)

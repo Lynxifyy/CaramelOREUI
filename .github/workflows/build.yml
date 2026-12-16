@@ -95,12 +95,30 @@ jobs:
           ls -l dist
           file dist/libcarameloreui.so || true
 
-      - name: Verify exports
+      - name: Verify the shared object
         run: |
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "$READELF" --dyn-syms dist/libcarameloreui.so | grep -q PLGetModRegistration \
-            || { echo "PLGetModRegistration is not exported"; exit 1; }
-          echo "mod registration symbol exported"
+          SO=dist/libcarameloreui.so
+
+          "$READELF" -h "$SO" | grep -q "AArch64" \
+            || { echo "not an arm64 object"; exit 1; }
+          "$READELF" -d "$SO" | grep -q "libc\+\+_shared.so" \
+            || { echo "must link the client's libc++_shared.so"; exit 1; }
+
+          # A mod loaded into a process that already has ImGui must export one
+          # symbol and nothing else.
+          EXPORTS=$("$READELF" --dyn-syms --wide "$SO" \
+            | awk '$7 != "UND" && $5 == "GLOBAL" { print $8 }' | sort)
+          echo "exported symbols:"; echo "$EXPORTS"
+          if [ "$EXPORTS" != "PLGetModRegistration" ]; then
+            echo "export surface changed; expected PLGetModRegistration only"
+            exit 1
+          fi
+
+          # Android 15 devices may run 16 KiB pages.
+          "$READELF" -l "$SO" | awk '/LOAD/ { print $NF }' | grep -qv "0x4000" \
+            && { echo "load segments are not 16 KiB aligned"; exit 1; }
+          echo "shared object verified"
 
       - uses: actions/upload-artifact@v4
         with:

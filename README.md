@@ -38,7 +38,7 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
 
 ```
 src/core      ELF reader, pattern scanner, RTTI walker, inline/vtable/GOT hooks, config, log
-src/game      offset table (1.26.66.1), engine attach, world/level reads
+src/game      offset tables (26.60-26.66), engine attach, world/level reads
 src/oreui     ScreenGate policy, OreUiRemover (the switch-map hook)
 src/hook      Detour: sweetloader's hook backend in-game, in-tree fallback on host
 src/ui        Canvas, Icons, Widgets, Router, App, Theme, Anim, FrameGovernor, screens/
@@ -71,7 +71,10 @@ cmake --build build-android --target carameloreui -j
 
 Output: `build-android/libcarameloreui.so`. Only `PLGetModRegistration` is
 exported; everything else is hidden so the mod cannot collide with the loader's
-own ImGui copy.
+own ImGui copy. CMake pins `ANDROID_STL=c++_shared` because the client ships
+`libc++_shared.so` and std types cross the mod boundary, and fetches fmt at the
+revision sweetloader pins. CI checks the result: arm64, links `libc++_shared.so`,
+exactly one exported symbol, 16 KiB-aligned load segments.
 
 ### Tests and preview (host)
 
@@ -113,13 +116,32 @@ mechanism removed OreUI, how many screens were dropped, the frame budget the
 governor settled on, and the last log lines — so a failed hook is visible in
 game instead of being a silent no-op.
 
-## What is version-pinned
+## Which builds are supported
 
-The offset table is generated from the `1.26.66.1` archive. On a different
-build the signature scan may still find the OreUI init function, but class
-offsets (RTTI, vtable indices) are not portable. When the build does not match,
-CaramelOREUI refuses the hook, reports `Degraded` with the reason, and leaves the
-game untouched — it never half-patches.
+Three native builds ship with a pinned table, selected by ELF build id:
+
+| APK | build id |
+| --- | --- |
+| 1.26.60.4 (26.60) | `eb291b883dfdfaff70c4999c2eabd61885ae3e15` |
+| 1.26.62.1 | `c60fa32908019eecae39ebfe7bac5755dc35cde2` |
+| 1.26.66.1 | `e96ddd68541814923c35460f8b99f27a66c51232` |
+
+A build id is matched, not the version string: two APKs can report the same
+version and ship different native libraries.
+
+On an unrecognised build the newest table is still used, but only for what can be
+checked — slot signatures are scanned and the RTTI walker confirms the class
+before use. Raw offsets are never trusted, because they shift between builds. If
+nothing verifies, CaramelOREUI refuses the hook, reports `Degraded` with the
+reason, and leaves the game untouched rather than half-patching.
+
+Adding a build is one command:
+
+```sh
+python3 tools/gen_offsets.py \
+  --offsets /tmp/o1.26.60.4 --offsets /tmp/o1.26.62.1 --offsets /tmp/o1.26.66.1 \
+  --out src/game/OffsetsData.hpp --json-dir offsets
+```
 
 ## Limits worth knowing
 

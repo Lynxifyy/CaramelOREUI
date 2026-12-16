@@ -15,9 +15,13 @@ namespace {
 constexpr std::string_view kTag = "worlds";
 
 std::int64_t fileTimeToUnix(std::filesystem::file_time_type time) {
-    const auto systemTime = std::chrono::clock_cast<std::chrono::system_clock>(time);
-    return std::chrono::duration_cast<std::chrono::seconds>(systemTime.time_since_epoch())
-        .count();
+    // libc++ (NDK 27) ships no std::chrono::clock_cast, so anchor the file
+    // clock to the system clock by measuring "now" in both.
+    const auto anchor = std::filesystem::file_time_type::clock::now();
+    const auto systemNow = std::chrono::system_clock::now();
+    const auto delta = time - anchor;
+    const auto shifted = systemNow + std::chrono::duration_cast<std::chrono::system_clock::duration>(delta);
+    return std::chrono::duration_cast<std::chrono::seconds>(shifted.time_since_epoch()).count();
 }
 
 std::string readSmallFile(const std::filesystem::path& path) {

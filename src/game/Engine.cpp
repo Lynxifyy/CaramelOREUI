@@ -77,8 +77,16 @@ bool Engine::attach() {
         build_.version = version->version;
         build_.pinned = true;
     } else {
-        build_.version = "unknown";
+        // Unknown build: keep the newest table for its vtable layouts and slot
+        // signatures, but never trust a raw offset - those shift between builds.
+        version_ = offsets::newest();
+        build_.version = version_ != nullptr ? std::string(version_->version) + " (layout)"
+                                             : std::string("unknown");
         build_.pinned = false;
+        if (version_ != nullptr) {
+            log::warnf(kTag, "unrecognised build id; using the ", version_->version,
+                       " layout for signatures and RTTI only");
+        }
     }
 
     attached_ = true;
@@ -137,13 +145,20 @@ std::optional<std::uintptr_t> Engine::resolveFunction(std::string_view className
         return std::nullopt;
     }
     if (const auto* slot = slotRecord(className, slotIndex)) {
-        if (slot->offset != 0) {
+        const bool hasSignature = slot->signature != nullptr && slot->signature[0] != '\0';
+        if (build_.pinned && slot->offset != 0) {
             return build_.base + slot->offset;
         }
-        if (slot->signature != nullptr && slot->signature[0] != '\0') {
+        if (hasSignature) {
             if (auto hit = resolveSignature(slot->signature)) {
                 return hit;
             }
+        }
+        if (!build_.pinned && slot->offset != 0) {
+            // Nothing verified this build, so an offset is a guess. Log it and
+            // fall through to the RTTI path, which is checked before use.
+            log::warnf(kTag, "unpinned build: ignoring offset for ", className, " slot ",
+                       slotIndex);
         }
     }
     if (auto vtable = resolveVtable(className)) {
