@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <iomanip>
 
 #include "core/Elf.h"
 #include "core/Log.h"
@@ -295,8 +296,8 @@ bool InlineHook::install(void* target, void* detour, void** original) {
         }
         __builtin___clear_cache(reinterpret_cast<char*>(target),
                                 reinterpret_cast<char*>(target) + kPatchBytes);
-        log::warnf(kTag, "no page within branch reach; using an in-place veneer at ",
-                   strings::hex(entryAddress));
+        log::warnf(kTag, "no page within branch reach; using an in-place veneer at 0x",
+                   std::hex, entryAddress);
         target_ = target;
         trampoline_ = trampoline;
         trampolineSize_ = kTrampolineBytes;
