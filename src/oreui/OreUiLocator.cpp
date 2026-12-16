@@ -1,0 +1,338 @@
+#include "oreui/OreUiLocator.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace caramel::oreui {
+namespace {
+
+constexpr std::string_view kKeyPrefix = "OreUI::EntryPoints::";
+constexpr std::string_view kFallbackPrefix = "OreUI::";
+constexpr std::size_t kChunk = 1U << 20;
+constexpr std::size_t kMaxStringLength = 96;
+constexpr std::size_t kMaxBacktrack = 0x4000;  // 16 KiB is far more than any frame setup
+constexpr std::size_t kMaxHits = 8;
+
+// AArch64 helpers. Everything here reads little-endian instructions.
+constexpr std::uint32_t kStpFpLr = 0xA9807BFDu;  // stp x29, x30, [sp, #-N]!
+constexpr std::uint32_t kSubSp = 0xD10003FFu;    // sub sp, sp, #N
+constexpr std::uint32_t kRet = 0xD65F03C0u;
+constexpr std::uint32_t kNop = 0xD503201Fu;
+
+bool isFramePush(std::uint32_t word) { return (word & 0xFFC07FFFu) == kStpFpLr; }
+bool isStackAllocation(std::uint32_t word) { return (word & 0xFFC003FFu) == kSubSp; }
+
+/// A function start is a frame push or a stack allocation whose predecessor ends
+/// the previous function. Without the predecessor check every `sub sp` inside a
+/// body would look like an entry point.
+bool isTerminator(std::uint32_t word) {
+    if (word == kRet || word == kNop || word == 0) {
+        return true;
+    }
+    if ((word & 0xFC000000u) == 0x14000000u) {  // b
+        return true;
+    }
+    return (word & 0xFFFFFC1Fu) == 0xD61F0000u;  // br
+}
+
+std::uint32_t loadWord(const image::Reader& reader, std::uintptr_t address, bool* ok) {
+    std::uint32_t word = 0;
+    *ok = reader.read(address, &word, sizeof(word));
+    return word;
+}
+
+/// ADRP Xd, page — the page address, before the ADD supplies the offset.
+bool adrpTarget(std::uint32_t word, std::uintptr_t pc, std::uintptr_t* target) {
+    if ((word & 0x9F000000u) != 0x90000000u) {
+        return false;
+    }
+    std::int64_t immediate = ((word >> 5) & 0x7FFFFu) << 2 | ((word >> 29) & 0x3u);
+    if (immediate & (1 << 20)) {
+        immediate -= 1 << 21;
+    }
+    *target = (pc & ~static_cast<std::uintptr_t>(0xFFF)) +
+              (static_cast<std::uintptr_t>(immediate) << 12);
+    return true;
+}
+
+/// ADD Xd, Xn, #imm — the half that turns a page into a string address.
+bool addImmediate(std::uint32_t word, unsigned sourceRegister, std::uintptr_t page,
+                  std::uintptr_t* target) {
+    // 0xFFC00000 keeps sf/op/S/100010/sh, so the LSL#12 form is a separate match.
+    const bool shifted = (word & 0xFFC00000u) == 0x91400000u;
+    if (!shifted && (word & 0xFFC00000u) != 0x91000000u) {
+        return false;
+    }
+    if (((word >> 5) & 0x1Fu) != sourceRegister) {
+        return false;
+    }
+    const auto immediate = static_cast<std::uintptr_t>((word >> 10) & 0xFFFu);
+    *target = page + (shifted ? immediate << 12 : immediate);
+    return true;
+}
+
+bool isPrintable(const std::string& text) {
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20 || byte > 0x7E) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Reads the C string at @p address, or returns an empty string when it does not
+/// terminate within the limit or holds anything but printable ASCII.
+std::string readCString(const image::Reader& reader, std::uintptr_t address) {
+    std::array<char, kMaxStringLength> buffer{};
+    if (!reader.read(address, buffer.data(), buffer.size())) {
+        return {};
+    }
+    const auto* end = static_cast<const char*>(std::memchr(buffer.data(), '\0', buffer.size()));
+    if (end == nullptr) {
+        return {};
+    }
+    std::string text(buffer.data(), static_cast<std::size_t>(end - buffer.data()));
+    if (text.empty() || !isPrintable(text)) {
+        return {};
+    }
+    return text;
+}
+
+/// Every `OreUI::EntryPoints::…` literal in the image, by address. If a build
+/// keys its screen map on something else, the shorter prefix is tried as well.
+std::unordered_map<std::uintptr_t, std::string> collectKeys(
+    const image::Reader& reader, const std::vector<image::Range>& ranges, std::string_view prefix) {
+    std::unordered_map<std::uintptr_t, std::string> keys;
+    std::vector<std::uint8_t> buffer(kChunk + prefix.size());
+    for (const auto& range : ranges) {
+        if (range.executable) {
+            continue;
+        }
+        std::size_t cursor = 0;
+        while (cursor < range.size) {
+            const std::size_t length = std::min(buffer.size(), range.size - cursor);
+            if (!reader.read(range.start + cursor, buffer.data(), length)) {
+                break;
+            }
+            const std::uint8_t* base = buffer.data();
+            const std::size_t limit = length >= prefix.size() ? length - prefix.size() : 0;
+            for (std::size_t offset = 0; offset <= limit; ++offset) {
+                if (std::memcmp(base + offset, prefix.data(), prefix.size()) != 0) {
+                    continue;
+                }
+                const std::uintptr_t address = range.start + cursor + offset;
+                if (keys.find(address) != keys.end()) {
+                    continue;
+                }
+                std::string text = readCString(reader, address);
+                if (text.empty()) {
+                    continue;
+                }
+                keys.emplace(address, std::move(text));
+            }
+            if (length <= prefix.size()) {
+                break;
+            }
+            cursor += length - prefix.size() + 1;
+        }
+    }
+    return keys;
+}
+
+/// Function entry points in the executable ranges, ascending.
+std::vector<std::uintptr_t> functionStarts(const image::Reader& reader,
+                                          const std::vector<image::Range>& ranges) {
+    std::vector<std::uintptr_t> starts;
+    std::vector<std::uint8_t> buffer(kChunk);
+    for (const auto& range : ranges) {
+        if (!range.executable) {
+            continue;
+        }
+        std::size_t cursor = 0;
+        while (cursor < range.size) {
+            const std::size_t length = std::min(buffer.size(), range.size - cursor);
+            if (!reader.read(range.start + cursor, buffer.data(), length)) {
+                break;
+            }
+            const std::size_t words = length / sizeof(std::uint32_t);
+            for (std::size_t index = 0; index < words; ++index) {
+                const std::uintptr_t address =
+                    range.start + cursor + index * sizeof(std::uint32_t);
+                std::uint32_t word = 0;
+                std::memcpy(&word, buffer.data() + index * sizeof(std::uint32_t), sizeof(word));
+                if (!isFramePush(word) && !isStackAllocation(word)) {
+                    continue;
+                }
+                if (address == range.start) {
+                    starts.push_back(address);
+                    continue;
+                }
+                bool ok = false;
+                const std::uint32_t previous = loadWord(reader, address - 4, &ok);
+                if (ok && isTerminator(previous)) {
+                    starts.push_back(address);
+                }
+            }
+            if (length < buffer.size()) {
+                break;
+            }
+            cursor += length - sizeof(std::uint32_t);
+        }
+    }
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    return starts;
+}
+
+/// Every ADRP+ADD pair that computes the address of one of @p keys.
+std::vector<std::pair<std::uintptr_t, std::uintptr_t>> scanReferences(
+    const image::Reader& reader, const std::vector<image::Range>& ranges,
+    const std::unordered_map<std::uintptr_t, std::string>& keys) {
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> references;
+    std::vector<std::uint8_t> buffer(kChunk);
+    for (const auto& range : ranges) {
+        if (!range.executable) {
+            continue;
+        }
+        std::size_t cursor = 0;
+        while (cursor + 8 <= range.size) {
+            const std::size_t length = std::min(buffer.size(), range.size - cursor);
+            if (!reader.read(range.start + cursor, buffer.data(), length)) {
+                break;
+            }
+            const std::size_t words = length / sizeof(std::uint32_t);
+            for (std::size_t index = 0; index + 1 < words; ++index) {
+                const std::uintptr_t pc = range.start + cursor + index * sizeof(std::uint32_t);
+                std::uint32_t first = 0;
+                std::uint32_t second = 0;
+                std::memcpy(&first, buffer.data() + index * sizeof(std::uint32_t), sizeof(first));
+                std::memcpy(&second, buffer.data() + (index + 1) * sizeof(std::uint32_t),
+                            sizeof(second));
+                std::uintptr_t page = 0;
+                if (!adrpTarget(first, pc, &page)) {
+                    continue;
+                }
+                std::uintptr_t target = 0;
+                if (!addImmediate(second, first & 0x1Fu, page, &target)) {
+                    continue;
+                }
+                if (keys.find(target) == keys.end()) {
+                    continue;
+                }
+                references.emplace_back(pc, target);
+            }
+            if (length < buffer.size()) {
+                break;
+            }
+            cursor += length - sizeof(std::uint32_t) * 2;
+        }
+    }
+    return references;
+}
+
+}  // namespace
+
+std::uintptr_t enclosingFunction(const image::Reader& reader,
+                                 const std::vector<image::Range>& ranges,
+                                 std::uintptr_t address) {
+    const std::vector<std::uintptr_t> starts = functionStarts(reader, ranges);
+    if (starts.empty()) {
+        return 0;
+    }
+    const auto it = std::upper_bound(starts.begin(), starts.end(), address);
+    if (it == starts.begin()) {
+        return 0;
+    }
+    const std::uintptr_t start = *(it - 1);
+    if (address - start > kMaxBacktrack) {
+        return 0;
+    }
+    return start;
+}
+
+Discovery discoverOreUiInit(const image::Reader& reader, const std::vector<image::Range>& ranges) {
+    Discovery discovery;
+
+    // The long prefix is what a screen map is keyed on. A build that keys it on
+    // something else still names its screens in the same namespace, so the short
+    // prefix is tried when the long one produces no reference at all.
+    std::unordered_map<std::uintptr_t, std::string> keys;
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> references;
+    for (const std::string_view prefix : {kKeyPrefix, kFallbackPrefix}) {
+        keys = collectKeys(reader, ranges, prefix);
+        discovery.strings = keys.size();
+        if (keys.empty()) {
+            continue;
+        }
+        references = scanReferences(reader, ranges, keys);
+        if (!references.empty()) {
+            break;
+        }
+    }
+    if (keys.empty()) {
+        discovery.reason = "no OreUI screen names in the image";
+        return discovery;
+    }
+    discovery.references = references.size();
+    if (references.empty()) {
+        discovery.reason = "no code references those names";
+        return discovery;
+    }
+
+    const std::vector<std::uintptr_t> starts = functionStarts(reader, ranges);
+    if (starts.empty()) {
+        discovery.reason = "no function prologues recognised";
+        return discovery;
+    }
+
+    struct Bucket {
+        std::unordered_set<std::uintptr_t> keys;
+        std::string sample;
+    };
+    std::unordered_map<std::uintptr_t, Bucket> buckets;
+    for (const auto& [pc, target] : references) {
+        const auto it = std::upper_bound(starts.begin(), starts.end(), pc);
+        if (it == starts.begin()) {
+            continue;
+        }
+        const std::uintptr_t start = *(it - 1);
+        if (pc - start > kMaxBacktrack) {
+            continue;
+        }
+        auto& bucket = buckets[start];
+        if (bucket.keys.insert(target).second && bucket.sample.empty()) {
+            bucket.sample = keys[target];
+        }
+    }
+    discovery.functions = buckets.size();
+    if (buckets.empty()) {
+        discovery.reason = "references are not inside a recognised function";
+        return discovery;
+    }
+
+    for (const auto& [start, bucket] : buckets) {
+        const auto it = std::upper_bound(starts.begin(), starts.end(), start);
+        const std::uintptr_t end = it != starts.end() ? *it : start + kMaxBacktrack;
+        discovery.hits.push_back(FunctionHit{start, end, bucket.keys.size(), bucket.sample});
+    }
+    std::sort(discovery.hits.begin(), discovery.hits.end(),
+              [](const FunctionHit& left, const FunctionHit& right) {
+                  if (left.keys != right.keys) {
+                      return left.keys > right.keys;
+                  }
+                  return left.start < right.start;
+              });
+    if (discovery.hits.size() > kMaxHits) {
+        discovery.hits.resize(kMaxHits);
+    }
+    if (discovery.hits.empty()) {
+        discovery.reason = "no function references an OreUI screen name";
+    }
+    return discovery;
+}
+
+}  // namespace caramel::oreui

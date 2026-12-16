@@ -39,6 +39,11 @@ std::FILE*& logFile() {
     return file;
 }
 
+std::FILE*& mirrorFile() {
+    static std::FILE* file = nullptr;
+    return file;
+}
+
 char levelChar(Level level) {
     switch (level) {
         case Level::Trace: return 'T';
@@ -102,6 +107,28 @@ void init(std::string_view appName, const std::filesystem::path& file) {
     info("log", std::string("logging to ") + file.string() + " (" + std::string(appName) + ")");
 }
 
+void mirrorTo(const std::filesystem::path& file) {
+    if (file.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const auto parent = file.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+    }
+    std::FILE* opened = std::fopen(file.string().c_str(), "ab");
+    if (opened == nullptr) {
+        warn("log", std::string("cannot mirror the log to ") + file.string());
+        return;
+    }
+    std::lock_guard<std::mutex> lock(ringMutex());
+    if (auto* previous = mirrorFile(); previous != nullptr) {
+        std::fclose(previous);
+    }
+    mirrorFile() = opened;
+    info("log", std::string("mirroring to ") + file.string());
+}
+
 void setMinLevel(Level level) { configuredLevel() = level; }
 Level minLevel() { return configuredLevel(); }
 
@@ -130,7 +157,10 @@ void write(Level level, std::string_view tag, std::string_view message) {
 #endif
 
     std::lock_guard<std::mutex> lock(ringMutex());
-    if (auto* file = logFile(); file != nullptr) {
+    for (auto* file : {logFile(), mirrorFile()}) {
+        if (file == nullptr) {
+            continue;
+        }
         std::fputs(line.c_str(), file);
         std::fputc('\n', file);
         std::fflush(file);

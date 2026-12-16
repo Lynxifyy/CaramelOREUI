@@ -41,6 +41,17 @@ void Engine::detach() {
     build_ = {};
 }
 
+std::vector<image::Range> Engine::imageRanges() const {
+    std::vector<image::Range> ranges;
+    for (const bool executable : {true, false}) {
+        for (const auto& region : regions(executable)) {
+            ranges.push_back(image::Range{
+                region.start, static_cast<std::size_t>(region.end - region.start), executable});
+        }
+    }
+    return ranges;
+}
+
 std::vector<mem::MapEntry> Engine::regions(bool executable) const {
     std::vector<mem::MapEntry> out;
     for (const auto& entry : module_.regions) {

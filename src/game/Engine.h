@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/Elf.h"
+#include "core/Image.h"
 #include "core/Memory.h"
 #include "game/Offsets.h"
 
@@ -37,6 +38,9 @@ public:
 
     bool attach();
     [[nodiscard]] bool attached() const noexcept { return attached_; }
+
+    /// The module's mapped regions as scanner ranges: code first, then data.
+    [[nodiscard]] std::vector<image::Range> imageRanges() const;
     [[nodiscard]] const BuildInfo& build() const noexcept { return build_; }
     [[nodiscard]] const mem::Module& module() const noexcept { return module_; }
     [[nodiscard]] const elf::ElfView* image() const noexcept {

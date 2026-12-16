@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # std::string/std::function cross the boundary, so both sides must use one libc++.
 set(ANDROID_STL c++_shared CACHE STRING "Android STL" FORCE)
 
-project(CaramelOREUI VERSION 1.1.1 LANGUAGES C CXX)
+project(CaramelOREUI VERSION 1.2.0 LANGUAGES C CXX)
 
 option(CARAMEL_BUILD_TESTS "Build host unit tests" ON)
 option(CARAMEL_BUILD_PREVIEW "Build the SVG UI preview tool (host only)" ON)
@@ -91,6 +91,7 @@ add_library(caramel_core STATIC
     src/core/Elf.cpp
     src/core/Memory.cpp
     src/core/Hook.cpp
+    src/core/Image.cpp
     src/core/Rtti.cpp
     src/core/Strings.cpp
     src/game/Offsets.cpp
@@ -98,6 +99,7 @@ add_library(caramel_core STATIC
     src/game/GameCommands.cpp
     src/hook/Detour.cpp
     src/oreui/ScreenGate.cpp
+    src/oreui/OreUiLocator.cpp
     src/oreui/OreUiRemover.cpp
     src/platform/Android.cpp
     src/platform/Graphics.cpp
@@ -223,6 +225,7 @@ if(CARAMEL_BUILD_TESTS AND NOT ANDROID)
         tests/test_frame_governor.cpp
         tests/test_layout.cpp
         tests/test_offsets.cpp
+        tests/test_oreui_locator.cpp
         tests/test_pattern.cpp
         tests/test_preloader_path.cpp
         tests/test_router.cpp

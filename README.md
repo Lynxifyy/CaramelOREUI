@@ -26,6 +26,14 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
    `std::function<bool()>` gates with a lambda that returns `false`. The engine
    therefore never routes to an OreUI screen. Gameplay overlays (chat, death
    screen, safe-zone banner) keep their original gates unless you opt in.
+
+   The function is **found at runtime, not from a byte pattern**. Every release
+   recompiles `libminecraftpe.so`, so a prologue captured from one build stops
+   matching the next; the screen names the map builder registers do not change.
+   `src/oreui/OreUiLocator` reads the `OreUI::EntryPoints::…` literals out of
+   `.rodata`, finds the code that computes their addresses, walks each hit back
+   to its function, and picks the function that names the most screens. A
+   matched prologue pattern is still tried afterwards as a fallback.
 2. **Answers the same question.** A replaced gate returns `false` *and* records
    which screen asked. That single signal is how CaramelUI knows the game wanted
    to show a menu, so the right Caramel screen opens at the right moment without
@@ -33,6 +41,24 @@ SVGs rasterised. What you see is what the ImGui/GL ES backend draws.
 3. **Draws the replacement.** One `ImDrawList` per frame through
    `pl::render::RegisterRenderCallback`, fed by a backend-agnostic `Canvas`
    interface. Touch and key events are consumed while the overlay is up.
+
+### Where the log is
+
+`caramel.log` sits in the mod's data directory under `/data/data/…`, which needs
+root to read. The same lines are mirrored to
+`/sdcard/Android/data/<minecraft package>/files/CaramelOREUI/caramel.log`, and
+they also go to logcat under the tag `CaramelOREUI`. The removal logs one line
+per attempt:
+
+```
+oreui: scan (412 ms): 41 OreUI screen names, 63 code references, 9 functions
+oreui: OreUI init hook installed by discovery at 0x7a1c3d20 (12 screen names)
+oreui: OreUI switch map rewritten: 38/41 screens removed
+```
+
+If it degrades instead, the line says which step failed — no screen names in the
+image, no code referencing them, the hook refusing the prologue, or the map
+failing validation (with the entry count it saw).
 
 ### Why the loader's entry points are resolved, not linked
 
@@ -62,7 +88,7 @@ tools/uipreview  renders every screen to SVG on a workstation
 ```
 
 Nothing above `src/render` and `src/mod` knows the platform exists, which is why
-100 host tests can drive the real UI code without a device — including a stand-in
+103 host tests can drive the real UI code without a device — including a stand-in
 preloader that the tests dlopen `RTLD_LOCAL` to exercise the `dlsym` path.
 
 ## Building

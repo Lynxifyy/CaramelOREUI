@@ -34,6 +34,26 @@ namespace {
 constexpr std::string_view kTag = "mod";
 constexpr float kReferenceShortSide = 720.0F;
 
+/// The client keeps mods under `/data/data/<package>/…`, which no file manager
+/// can read. The same package's external files directory can be read over MTP
+/// and by most file managers, so the log is mirrored there.
+std::filesystem::path mirrorPathFor(const std::filesystem::path& dataDirectory) {
+    const std::string text = dataDirectory.generic_string();
+    constexpr std::string_view prefix = "/data/data/";
+    if (text.compare(0, prefix.size(), prefix) != 0) {
+        return {};
+    }
+    const std::size_t end = text.find('/', prefix.size());
+    if (end == std::string::npos) {
+        return {};
+    }
+    const std::string package = text.substr(prefix.size(), end - prefix.size());
+    if (package.empty()) {
+        return {};
+    }
+    return "/sdcard/Android/data/" + package + "/files/CaramelOREUI/caramel.log";
+}
+
 oreui::Policy policyFrom(const config::Settings& settings) {
     oreui::Policy policy;
     policy.removeMenus = settings.removeOreUi;
@@ -95,6 +115,7 @@ bool CaramelMod::load(pl::mod::ModContext& context) {
     std::filesystem::create_directories(dataDirectory_, ec);
 
     log::init("CaramelOREUI", dataDirectory_ / "caramel.log");
+    log::mirrorTo(mirrorPathFor(dataDirectory_));
     log::info(kTag, "loading CaramelOREUI");
 
     config::Validation validation;

@@ -2,16 +2,19 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
 
 #include <algorithm>
 #include <cstring>
 
+#include "core/Image.h"
 #include "core/Log.h"
 #include "core/Strings.h"
 #include "game/Engine.h"
 #include "oreui/OreUiConfigModel.h"
+#include "oreui/OreUiLocator.h"
 
 namespace caramel::oreui {
 namespace {
@@ -49,6 +52,10 @@ constexpr std::array<InitPattern, 6> kInitPatterns{{
      6},
 }};
 
+/// A discovered function has to name at least this many screens before it is
+/// treated as the one that builds the map. A lookup helper names one at most.
+constexpr std::size_t kMinDiscoveredKeys = 3;
+
 using InitFunction = void (*)(void*, void*, void*, void*, void*, void*);
 
 void* g_original = nullptr;
@@ -75,20 +82,32 @@ void oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void* 
 
 /// A misidentified object must never be iterated. These are cheap sanity checks
 /// on data the standard library itself produced, not guesses about layout.
-bool looksLikeSwitchMap(abi::OreUi& oreUi, std::size_t* entries) {
+///
+/// @p problem receives the first failed check, so a build whose ABI moved says
+/// which part moved instead of only "validation failed".
+bool looksLikeSwitchMap(abi::OreUi& oreUi, std::size_t* entries, std::string* problem) {
     const std::size_t size = oreUi.configs.size();
-    if (size == 0 || size > 4096) {
+    if (size < 4 || size > 4096) {
+        if (problem != nullptr) {
+            *problem = "entry count " + std::to_string(size) + " is not a screen map";
+        }
         return false;
     }
     std::size_t seen = 0;
     for (const auto& entry : oreUi.configs) {
         const std::string& key = entry.first;
         if (key.empty() || key.size() > 96) {
+            if (problem != nullptr) {
+                *problem = "key " + std::to_string(key.size()) + " bytes is not a screen name";
+            }
             return false;
         }
         for (char c : key) {
             const auto byte = static_cast<unsigned char>(c);
             if (byte < 0x20 || byte > 0x7E) {
+                if (problem != nullptr) {
+                    *problem = "key holds a non-printable byte";
+                }
                 return false;
             }
         }
@@ -98,6 +117,9 @@ bool looksLikeSwitchMap(abi::OreUi& oreUi, std::size_t* entries) {
     }
     if (entries != nullptr) {
         *entries = seen;
+    }
+    if (problem != nullptr) {
+        problem->clear();
     }
     return true;
 }
@@ -145,7 +167,44 @@ bool OreUiRemover::install(const Policy& policy) {
         return false;
     }
 
+    // Discovery first: it follows the screen-name literals the map builder
+    // registers, which survive a rebuild that changes every prologue. The
+    // patterns below are kept as a fallback for images the scan cannot read.
+    const image::MappedReader reader;
+    const auto scanStart = std::chrono::steady_clock::now();
+    const Discovery discovery = discoverOreUiInit(reader, engine.imageRanges());
+    const auto scanMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - scanStart)
+                            .count();
+    log::infof(kTag, "scan (", scanMs, " ms): ", discovery.strings, " OreUI screen names, ",
+               discovery.references, " code references, ", discovery.functions, " functions",
+               discovery.reason.empty() ? std::string() : " (" + discovery.reason + ")");
+    for (const auto& hit : discovery.hits) {
+        log::debugf(kTag, "  candidate ", strings::hex(hit.start), " names=", hit.keys, " ",
+                    hit.sample);
+    }
+
     std::string lastRefusal;
+    for (const auto& hit : discovery.hits) {
+        if (hit.keys < kMinDiscoveredKeys) {
+            break;
+        }
+        void* detour = reinterpret_cast<void*>(&oreUiInitDetour);
+        if (hook_.install(reinterpret_cast<void*>(hit.start), detour, &original_)) {
+            g_original = original_;
+            report_.state = RemovalState::Active;
+            report_.mechanism = "discovered";
+            report_.signature = hit.sample;
+            report_.reason = "OreUI screen-map builder found by its screen names";
+            log::infof(kTag, "OreUI init hook installed by discovery at ", strings::hex(hit.start),
+                       " (", hit.keys, " screen names)");
+            return true;
+        }
+        lastRefusal = hook_.refusal();
+        log::warnf(kTag, "discovery candidate ", strings::hex(hit.start), " refused: ",
+                   lastRefusal);
+    }
+
     for (const auto& pattern : kInitPatterns) {
         const auto address = engine.resolveSignature(pattern.signature);
         if (!address) {
@@ -166,8 +225,16 @@ bool OreUiRemover::install(const Policy& policy) {
     }
 
     report_.state = RemovalState::Degraded;
-    report_.reason = lastRefusal.empty() ? "no OreUI init signature matched this build"
-                                         : "hook refused: " + lastRefusal;
+    if (!lastRefusal.empty()) {
+        report_.reason = "hook refused: " + lastRefusal;
+    } else if (!discovery.reason.empty()) {
+        report_.reason = "screen-map builder not found: " + discovery.reason;
+    } else if (!discovery.hits.empty()) {
+        report_.reason = "screen-map builder not confirmed (" +
+                         std::to_string(discovery.hits.front().keys) + " screen names)";
+    } else {
+        report_.reason = "no OreUI init signature matched this build";
+    }
     log::warnf(kTag, "OreUI removal degraded: ", report_.reason);
     return false;
 }
@@ -219,8 +286,9 @@ RemovalReport OreUiRemover::applyToConfigs(void* oreUiPtr, const Policy& policy,
     }
     auto& oreUi = *static_cast<abi::OreUi*>(oreUiPtr);
     std::size_t seen = 0;
-    if (!looksLikeSwitchMap(oreUi, &seen)) {
-        report.reason = "switch map failed validation";
+    std::string problem;
+    if (!looksLikeSwitchMap(oreUi, &seen, &problem)) {
+        report.reason = "switch map failed validation: " + problem;
         return report;
     }
     auto& requests = requestLog();

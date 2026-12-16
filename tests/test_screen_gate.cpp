@@ -114,12 +114,13 @@ TEST(RemoverRewritesOnlyRemovedGates) {
     oreUi.configs["PlayScreen"].gateB = [] { return true; };
     oreUi.configs["GameChat"].gateA = [] { return true; };
     oreUi.configs["Settings"].gateA = [] { return true; };
+    oreUi.configs["DeathScreen"].gateA = [] { return true; };
 
     Policy policy;
     std::size_t seen = 0;
     const auto report = OreUiRemover::applyToConfigs(&oreUi, policy, &seen);
     CHECK(report.applied);
-    CHECK_EQ(seen, std::size_t{3});
+    CHECK_EQ(seen, std::size_t{4});
     CHECK_EQ(report.entriesRemoved, std::size_t{2});
     CHECK(!oreUi.configs["PlayScreen"].gateA());
     CHECK(!oreUi.configs["PlayScreen"].gateB());
