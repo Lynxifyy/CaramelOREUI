@@ -291,8 +291,8 @@ bool InlineHook::install(void* target, void* detour, void** original) {
     auto* stubWords = reinterpret_cast<std::uint32_t*>(stub + sizeof(std::uint32_t));
     stubWords[0] = 0x58000071U;
     stubWords[1] = 0xD61F0220U;
-    const auto resume = entry + sizeof(std::uint32_t);
-    std::memcpy(stub + 12, &resume, sizeof(resume));
+    const auto stubResume = entry + sizeof(std::uint32_t);
+    std::memcpy(stub + 12, &stubResume, sizeof(stubResume));
 
     const auto branch = 0x14000000U |
                         (static_cast<std::uint32_t>(displacement >> 2) & 0x03FFFFFFU);
