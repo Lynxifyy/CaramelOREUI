@@ -273,9 +273,37 @@ bool InlineHook::install(void* target, void* detour, void** original) {
     auto* stub = static_cast<std::uint8_t*>(
         mem::allocateNear(reinterpret_cast<std::uintptr_t>(target), kStubBytes));
     if (stub == nullptr) {
-        mem::freeExecutable(trampoline, kTrampolineBytes);
-        refusal_ = "no executable memory within branch reach of the entry";
-        return false;
+        // libminecraftpe.so is ~330 MB of address space, so +-120 MiB of a code
+        // address is nearly always inside the module and there is no page to
+        // take. Fall back to an in-place veneer, written in the order that makes
+        // it safe: the literal first, where nothing can reach it yet, then both
+        // instructions in ONE aligned 8-byte store, which is atomic on arm64.
+        const auto entryAddress = reinterpret_cast<std::uintptr_t>(target);
+        const auto detourWord = reinterpret_cast<std::uintptr_t>(detour);
+        if (!mem::write(entryAddress + 8, &detourWord, sizeof(detourWord))) {
+            mem::freeExecutable(trampoline, kTrampolineBytes);
+            refusal_ = "cannot write the veneer literal";
+            return false;
+        }
+        __builtin___clear_cache(reinterpret_cast<char*>(target),
+                                reinterpret_cast<char*>(target) + kPatchBytes);
+        const std::uint64_t veneer = 0xD61F022058000071ULL;  // br x17 ; ldr x17, #8
+        if (!mem::write(entryAddress, &veneer, sizeof(veneer))) {
+            mem::freeExecutable(trampoline, kTrampolineBytes);
+            refusal_ = "cannot write the veneer";
+            return false;
+        }
+        __builtin___clear_cache(reinterpret_cast<char*>(target),
+                                reinterpret_cast<char*>(target) + kPatchBytes);
+        log::warnf(kTag, "no page within branch reach; using an in-place veneer at ",
+                   strings::hex(entryAddress));
+        target_ = target;
+        trampoline_ = trampoline;
+        trampolineSize_ = kTrampolineBytes;
+        if (original != nullptr) {
+            *original = trampoline;
+        }
+        return true;
     }
     const auto entry = reinterpret_cast<std::uintptr_t>(target);
     const auto stubAddress = reinterpret_cast<std::uintptr_t>(stub);
