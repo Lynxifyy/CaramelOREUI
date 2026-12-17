@@ -381,6 +381,25 @@ std::optional<VtableHit> locateByKnownVtables(game::Engine& engine) {
     return ranked.front();
 }
 
+// A vtable slot is a pointer in writable data. Replacing it is one aligned
+// 8-byte store - atomic, no icache, no thread freeze, nothing to crash. That is
+// the only mechanism on this device that cannot fail the way code patching does:
+// Android blocks SIGUSR1 in its own threads (0/64 acknowledged), and the module
+// spans ~330 MB so no stub page exists within branch reach.
+using SceneSlot = void* (*)(void*, void*, void*, void*, void*);
+
+SceneSlot g_sceneOriginal{nullptr};
+std::atomic<std::size_t> g_sceneCalls{};
+
+void* sceneSlotTap(void* self, void* a1, void* a2, void* a3, void* a4) {
+    const std::size_t call = g_sceneCalls.fetch_add(1);
+    if (call < 20) {
+        log::infof(kTag, "scene slot 20 call ", call, ": this=0x", std::hex,
+                   reinterpret_cast<std::uintptr_t>(self), std::dec);
+    }
+    return g_sceneOriginal != nullptr ? g_sceneOriginal(self, a1, a2, a3, a4) : nullptr;
+}
+
 struct PatternHit {
     std::uintptr_t address{};
     std::size_t patternIndex{};
@@ -439,6 +458,7 @@ bool OreUiRemover::install(const Policy& policy) {
     // Whatever the removal path does, the screen watch runs: it is how this
     // build's UI gets identified at all.
     startHeapWatch();
+    tapSceneSlot();
 
     // Pinned builds know where the entry-point vtables are, and the function
     // that registers them has to name each one. That is exact and it is cheap,
@@ -648,6 +668,38 @@ void OreUiRemover::onOreUiInitialised(void* oreUi) {
     report_.applied = true;
     log::infof(kTag, "OreUI switch map rewritten: ", applied.entriesRemoved, "/", seen,
                " screens removed");
+}
+
+void OreUiRemover::tapSceneSlot() {
+    auto& engine = game::Engine::instance();
+    const auto vtable = engine.resolveVtable("OreUI::Scene");
+    const auto target = engine.resolveFunction("OreUI::Scene", 20);
+    if (!vtable || !target) {
+        log::warnf(kTag, "OreUI::Scene slot 20 is not in the pinned table");
+        return;
+    }
+    // vtable[0] is offset-to-top and vtable[1] the typeinfo, so slot N lives at
+    // vtable + 8 * (N + 2).
+    const auto slot = *vtable + sizeof(std::uintptr_t) * (20 + 2);
+    std::uintptr_t current = 0;
+    if (!mem::read(slot, &current, sizeof(current))) {
+        log::warnf(kTag, "cannot read the scene vtable slot at 0x", std::hex, slot, std::dec);
+        return;
+    }
+    // Only patch what the table says should be there. If it does not match, this
+    // is not the vtable the table describes and the slot stays untouched.
+    if (current != *target) {
+        log::warnf(kTag, "scene slot 20 holds 0x", std::hex, current, std::dec,
+                   " not the pinned 0x", std::hex, *target, std::dec, "; leaving it alone");
+        return;
+    }
+    g_sceneOriginal = reinterpret_cast<SceneSlot>(current);
+    auto tap = reinterpret_cast<std::uintptr_t>(&sceneSlotTap);
+    if (!mem::write(slot, &tap, sizeof(tap))) {
+        log::warnf(kTag, "cannot write the scene vtable slot");
+        return;
+    }
+    log::infof(kTag, "scene slot 20 tapped: 0x", std::hex, current, std::dec, " -> our detour");
 }
 
 void OreUiRemover::startHeapWatch() {

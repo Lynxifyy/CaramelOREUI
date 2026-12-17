@@ -34,7 +34,7 @@ namespace caramel {
 namespace {
 
 constexpr std::string_view kTag = "mod";
-constexpr std::string_view kVersion = "1.9.3";
+constexpr std::string_view kVersion = "1.10.0";
 constexpr float kReferenceShortSide = 720.0F;
 /// How long the startup panel stays up. It is the only channel that survives a
 /// device where the log cannot be read, so it is drawn before the UI exists.

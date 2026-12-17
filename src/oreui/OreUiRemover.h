@@ -64,6 +64,10 @@ public:
     /// Starts the background heap watch once, independent of the render seam.
     void startHeapWatch();
 
+    /// Replaces `OreUI::Scene`'s working slot with a logging detour. A data
+    /// write, so it needs neither a thread freeze nor executable memory.
+    void tapSceneSlot();
+
     /// The screen the engine most recently asked OreUI to show, or `None`.
     ///
     /// Every replaced gate returns false *and* records which screen asked, so
