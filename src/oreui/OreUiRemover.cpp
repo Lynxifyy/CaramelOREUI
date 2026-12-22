@@ -93,17 +93,15 @@ void* oreUiInitDetour(void* oreUi, void* a2, void* a3, void* a4, void* a5, void*
     OreUiRemover::instance().noteDetourCall(oreUi);
     if (oreUi != nullptr &&
         mem::readable(reinterpret_cast<std::uintptr_t>(oreUi), sizeof(abi::OreUi))) {
-        // libc++ keeps the element count at +8. Reading it is one load; walking
-        // the container is not, and a wrong object segfaults mid-iteration. The
+        // size() is a single load from the container's own size field, at
+        // whatever offset this standard library puts it. Walking the container is
+        // not a single load, and a wrong object segfaults mid-iteration, so the
         // count decides whether this can be a map at all.
-        std::size_t count = 0;
-        if (mem::read(reinterpret_cast<std::uintptr_t>(oreUi) + sizeof(std::uintptr_t), &count,
-                      sizeof(count))) {
-            if (count >= 4 && count <= 4096) {
-                OreUiRemover::instance().onOreUiInitialised(oreUi);
-            } else {
-                OreUiRemover::instance().noteRejectedObject(oreUi, count);
-            }
+        const std::size_t count = static_cast<abi::OreUi*>(oreUi)->configs.size();
+        if (count >= 4 && count <= 4096) {
+            OreUiRemover::instance().onOreUiInitialised(oreUi);
+        } else {
+            OreUiRemover::instance().noteRejectedObject(oreUi, count);
         }
     }
     return result;

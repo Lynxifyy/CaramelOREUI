@@ -247,8 +247,8 @@ bool InlineHook::install(void* target, void* detour, void** original) {
 
     std::memcpy(trampoline, prologue, kPatchBytes);
     auto* cursor = reinterpret_cast<std::uint32_t*>(trampoline + kPatchBytes);
-    // ldr x17, #8 ; br x17 ; .quad resume
-    cursor[0] = 0x58000071U;
+    // ldr x17, #8 (imm19=2 -> PC+8) ; br x17 ; .quad resume
+    cursor[0] = 0x58000051U;
     cursor[1] = 0xD61F0220U;
     const auto resume = reinterpret_cast<std::uintptr_t>(target) + kPatchBytes;
     std::memcpy(cursor + 2, &resume, sizeof(resume));
@@ -288,7 +288,7 @@ bool InlineHook::install(void* target, void* detour, void** original) {
         }
         __builtin___clear_cache(reinterpret_cast<char*>(target),
                                 reinterpret_cast<char*>(target) + kPatchBytes);
-        const std::uint64_t veneer = 0xD61F022058000071ULL;  // br x17 ; ldr x17, #8
+        const std::uint64_t veneer = 0xD61F022058000051ULL;  // br x17 ; ldr x17, #8 (imm19=2)
         if (!mem::write(entryAddress, &veneer, sizeof(veneer))) {
             mem::freeExecutable(trampoline, kTrampolineBytes);
             refusal_ = "cannot write the veneer";
@@ -318,7 +318,7 @@ bool InlineHook::install(void* target, void* detour, void** original) {
     }
     std::memcpy(stub, prologue, sizeof(std::uint32_t));
     auto* stubWords = reinterpret_cast<std::uint32_t*>(stub + sizeof(std::uint32_t));
-    stubWords[0] = 0x58000071U;
+    stubWords[0] = 0x58000051U;
     stubWords[1] = 0xD61F0220U;
     const auto stubResume = entry + sizeof(std::uint32_t);
     std::memcpy(stub + 12, &stubResume, sizeof(stubResume));

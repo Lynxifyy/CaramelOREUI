@@ -358,12 +358,14 @@ bool makeWritable(void* address, std::size_t size) {
     const auto start = reinterpret_cast<std::uintptr_t>(address);
     const auto aligned = start & ~(static_cast<std::uintptr_t>(page) - 1U);
     const auto span = start + size - aligned;
-    if (mprotect(reinterpret_cast<void*>(aligned), span, PROT_READ | PROT_WRITE) == 0) {
+    // Never hand back a code page without execute permission: the mprotect would
+    // succeed and every thread already running on that page would fault at once.
+    // RWX first; RW only as a fallback for pages that were never executable.
+    if (mprotect(reinterpret_cast<void*>(aligned), span,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
         return true;
     }
-    // W^X devices refuse RW without X; try RWX before giving up.
-    return mprotect(reinterpret_cast<void*>(aligned), span,
-                    PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+    return mprotect(reinterpret_cast<void*>(aligned), span, PROT_READ | PROT_WRITE) == 0;
 }
 
 bool makeExecutable(void* address, std::size_t size) {
